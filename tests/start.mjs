@@ -1,0 +1,60 @@
+// Startet das fertige Programm unter Windows, lädt Texturen, exportiert und prüft die Dateien Pixel für Pixel.
+// Aufruf: node tests/start.mjs <condense.exe> <Ordner für Bilder und Dateien>
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+
+const [exe, work] = process.argv.slice(2).map((p) => path.resolve(p)), N = 256, src = path.join(work, 'quellen', 'Wand'), out = path.join(work, 'export');
+fs.rmSync(work, { recursive: true, force: true });
+fs.mkdirSync(src, { recursive: true });
+fs.mkdirSync(out);
+
+const tga = (name, f, up) => { // unkomprimiert, 24 Bit. `up`: erste Zeile unten, wie viele Programme es schreiben
+  const b = Buffer.alloc(18 + N * N * 3); b[2] = 2; b.writeUInt16LE(N, 12); b.writeUInt16LE(N, 14); b[16] = 24; b[17] = up ? 0 : 0x20;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const [r, g, c] = f(x, y), i = 18 + ((up ? N - 1 - y : y) * N + x) * 3; b[i] = c; b[i + 1] = g; b[i + 2] = r; }
+  fs.writeFileSync(path.join(src, name), b);
+};
+const ao = (x, y) => (x * 7 + y * 3) & 255, rough = (x, y) => (x ^ y) & 255, metal = (x, y) => (y * 5) & 255, gray = (f) => (x, y) => Array(3).fill(f(x, y));
+const nrm = (x, y) => { const v = [Math.sin(x * 0.1) * 0.5, Math.cos(y * 0.13) * 0.5, 1], l = Math.hypot(...v); return v.map((a) => Math.round((a / l + 1) * 127.5)); };
+tga('Wand_AO.tga', gray(ao), true);
+tga('Wand_Roughness.tga', gray(rough));
+tga('Wand_Metallic.tga', gray(metal));
+tga('Wand_Normal.tga', nrm);
+tga('Wand_BaseColor.tga', (x, y) => [180, (x + y) >> 1, 60]);
+
+const read = (file) => { const b = fs.readFileSync(path.join(out, 'Wand', file)), n = b[16] / 8; return (x, y) => { const i = 18 + b[0] + (y * N + x) * n; return [b[i + 2], b[i + 1], b[i]]; }; };
+const same = (what, get, want) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const a = get(x, y), b = want(x, y); if (a.some((v, i) => v !== b[i])) throw new Error(`${what}: ${x},${y} ist ${a}, erwartet ${b}`); } console.log('ok  ' + what); };
+
+const app = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' } });
+let code = 1;
+try {
+  let browser;
+  for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:9333'); } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 500)); } }
+  const page = browser.contexts()[0].pages()[0], bad = [];
+  page.on('pageerror', (e) => bad.push(String(e)));
+  await page.waitForFunction(() => window.condense);
+  await page.screenshot({ path: path.join(work, '1-start.png') });
+  await page.evaluate((p) => window.condense.load([p]), path.dirname(src));
+  const ready = () => { const c = window.condense; return !c.on && !c.state.mats[0].leer && c.state.mats.every((m) => m.outs.every((o) => c.last[o.id] && c.last[o.id].k === c.key(m, o))); };
+  await page.waitForFunction(ready);
+  await page.evaluate(() => { const c = window.condense; c.setState({ mats: c.state.mats.map((m) => ({ ...m, outs: m.outs.map((o) => ({ ...o, fmt: 'tga', less: true, dir: 'both' })) })) }); });
+  await page.waitForTimeout(300);
+  await page.waitForFunction(ready);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(work, '2-geladen.png') });
+  await page.evaluate((dir) => window.condense.setState({ dir }), out);
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.waitForTimeout(300);
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.waitForFunction(() => /gespeichert/.test(window.condense.state.msg));
+  console.log(await page.evaluate(() => window.condense.state.msg));
+  await page.screenshot({ path: path.join(work, '3-export.png') });
+  same('ORM: AO, Roughness und Metallic liegen auf R, G und B', read('Wand_ORM.tga'), (x, y) => [ao(x, y), rough(x, y), metal(x, y)]);
+  same('Normal OpenGL ist unverändert', read('Wand_Normal_GL.tga'), nrm);
+  same('Normal DirectX hat ein gedrehtes Grün', read('Wand_Normal_DX.tga'), (x, y) => { const [r, g, b] = nrm(x, y); return [r, 255 - g, b]; });
+  console.log('Schrift: ' + (await page.evaluate(() => document.fonts.check('12px Bahnschrift'))));
+  if (bad.length) throw new Error(bad.join('\n'));
+  code = 0;
+} catch (e) { console.error(e); } finally { app.kill(); }
+process.exit(code);

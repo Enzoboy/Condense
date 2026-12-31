@@ -1,0 +1,14 @@
+[package]
+name = "condense-core"
+version.workspace = true
+edition.workspace = true
+description = "Rechenkern: Texturen laden, Kanäle packen, verkleinern, speichern und nachmessen"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "webp", "bmp", "rayon"] }
+png = "0.18"
+jpeg-encoder = "0.7"
+libwebp-sys = "0.14"
+flate2 = "1"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
