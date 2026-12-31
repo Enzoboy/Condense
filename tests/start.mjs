@@ -27,6 +27,7 @@ const read = (file) => { const b = fs.readFileSync(path.join(out, 'Wand', file))
 const same = (what, get, want) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const a = get(x, y), b = want(x, y); if (a.some((v, i) => v !== b[i])) throw new Error(`${what}: ${x},${y} ist ${a}, erwartet ${b}`); } console.log('ok  ' + what); };
 
 const app = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' } });
+app.on('exit', (c) => console.log('Programm beendet: ' + c));
 let code = 1;
 try {
   let browser;

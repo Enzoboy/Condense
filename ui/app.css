@@ -1,7 +1,7 @@
 body {
   margin: 0;
   background: #222;
-  overflow: hidden;
+  overflow: clip;
 }
 a {
   color: #a0a0a0;

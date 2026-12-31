@@ -314,10 +314,16 @@ async fn ask_replace(window: WebviewWindow, count: usize) -> Result<bool, String
     .await
 }
 
-fn show(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_focus();
+/// Auf kleinen Bildschirmen passt die Startgröße nicht, dann füllt das Fenster den Bildschirm
+fn fit(app: &AppHandle) -> tauri::Result<()> {
+    let Some(w) = app.get_webview_window("main") else { return Ok(()) };
+    if let Some(m) = w.current_monitor()? {
+        let (screen, own) = (m.work_area().size, w.outer_size()?);
+        if own.width > screen.width || own.height > screen.height {
+            w.maximize()?;
+        }
     }
+    Ok(())
 }
 
 fn main() {
@@ -326,7 +332,7 @@ fn main() {
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace])
         .setup(|app| {
-            show(app.handle());
+            fit(app.handle())?;
             Ok(())
         })
         .run(tauri::generate_context!())

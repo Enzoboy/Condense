@@ -1031,7 +1031,7 @@ class App {
   componentDidMount() {
     this.onSize = () => {
       const z = this.zoomOf();
-      if (z !== this.state.zoom) this.setState({ zoom: z });
+      if (z !== this.state.zoom || innerHeight !== this.state.high) this.setState({ zoom: z, high: innerHeight });
     };
     window.addEventListener('resize', this.onSize);
     this.onSize();
@@ -1736,7 +1736,7 @@ class App {
       };
     return {
       zoom: s.zoom,
-      vh: (100 / s.zoom).toFixed(3) + 'vh',
+      vh: (s.high || innerHeight) / s.zoom + 'px', // Pixel, denn mit zoom rechnen Browser vh verschieden
       ic: IC,
       ref: this.refs2,
       info0: info[0].replace(/ \([^)]*\)$/, ''),
