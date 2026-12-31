@@ -64,7 +64,7 @@ try {
   same('Normal OpenGL ist unverändert', read('Wand_Normal_GL.tga'), nrm);
   same('Normal DirectX hat ein gedrehtes Grün', read('Wand_Normal_DX.tga'), (x, y) => { const [r, g, b] = nrm(x, y); return [r, 255 - g, b]; });
   // Vorlagen: feste und eigene, dann mit 16 Bit exportieren
-  await page.evaluate(() => { const c = window.condense; c.preset('unreal'); c.setState({ out: c.m().outs[2].id }); c.edit({ fmt: 'png', bits: 16 }); });
+  await page.evaluate(() => { const c = window.condense; c.setState({ xp: false }); c.preset('unreal'); c.setState({ out: c.m().outs[2].id }); c.edit({ fmt: 'png', bits: 16 }); });
   await page.getByRole('button', { name: 'Vorlage speichern' }).click();
   await page.waitForTimeout(200);
   await page.keyboard.type('Mein Spiel');
