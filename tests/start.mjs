@@ -33,7 +33,9 @@ let code = 1;
 try {
   let browser;
   for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:9333'); } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 500)); } }
-  const page = browser.contexts()[0].pages()[0], bad = [];
+  let page;
+  for (let i = 0; !page && i < 40; i++) { page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri/.test(p.url())); if (!page) await new Promise((r) => setTimeout(r, 250)); }
+  const bad = [];
   page.on('pageerror', (e) => bad.push(String(e)));
   await page.waitForFunction(() => window.condense);
   await page.screenshot({ path: path.join(work, '1-start.png') });
