@@ -138,7 +138,7 @@ mod tests {
         for f in ["alt/tex/a.png", "fest/b.png"] {
             write::write(&d.join(f), b"x").unwrap();
         }
-        let p = |f: &str| d.join(f).to_string_lossy().into_owned();
+        let p = |f: &str| join(&d, f).to_string_lossy().into_owned();
         let doc = json!({ "format": 1, "dir": p("alt/export"), "mats": [{ "tex": [{ "path": p("alt/tex/a.png") }, { "path": p("fest/b.png") }, { "path": p("weg.png") }] }] });
         save(&d.join("alt/projekt/x.condense"), doc).unwrap();
         std::fs::rename(d.join("alt"), d.join("neu")).unwrap();
