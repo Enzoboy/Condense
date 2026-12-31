@@ -28,7 +28,7 @@ function compile(node, parts) {
   const tag = node.localName;
   const list = (n) => [...n.childNodes].map((c) => compile(c, parts)).filter(Boolean);
   if (tag === 'sc-part') return compile(parts[node.getAttribute('name')], parts);
-  const kids = list(node.content || node),
+  const kids = list(tag === 'template' ? node.content : node),
     all = (s) => kids.map((k) => k(s));
   if (tag === 'template') return all;
   if (tag === 'sc-if') {
