@@ -465,7 +465,6 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "libwebp-sys",
- "png",
  "rayon",
  "serde",
 ]

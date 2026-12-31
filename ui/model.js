@@ -105,7 +105,7 @@ export function checks(o, R, find) {
       bad = R.p99 > lim,
       t = o.type === 'normal' ? nf(R.p99, 1) + '° Abweichung' : nf(R.p99) + ' von 255 Abweichung';
     L.push([
-      bad ? (o.type === 'pack' ? 2 : 1) : 0,
+      bad ? (o.type === 'color' ? 1 : 2) : 0,
       t,
       (o.type === 'normal'
         ? 'Kompression verdreht die Richtungen. '

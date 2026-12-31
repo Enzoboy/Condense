@@ -1293,7 +1293,7 @@ class App {
       szW: ok ? clamp((R.size / raw) * 100, 1, 100).toFixed(1) + '%' : '0%',
       szI: 'Dateigröße|' + (ok ? kb(R.size) + '. Ohne Kompression wären es ' + kb(raw) + '.' : 'Wird berechnet.'),
       dvW: ls ? clamp((R.p99 / lim) * 50, 1, 100).toFixed(1) + '%' : '0%',
-      dvC: ls ? (bad ? (o.type === 'pack' ? '#f0737c' : '#e0a845') : '#3cc28e') : '#a0a0a0',
+      dvC: ls ? (bad ? (o.type === 'color' ? '#e0a845' : '#f0737c') : '#3cc28e') : '#a0a0a0',
       dvT: ls ? nf(R.p99, u ? 1 : 0) + u : ok ? '0' : '…',
       dvI:
         'Abweichung|' +

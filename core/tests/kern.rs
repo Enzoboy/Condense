@@ -149,3 +149,13 @@ fn namen_sind_auf_windows_gueltig() {
         assert_eq!(write::clean(a), b);
     }
 }
+
+#[test]
+fn png_aus_mehreren_streifen_ist_gueltig() {
+    let im = noise(1500, 2100, 3, 11); // mehr als 4 MB, also mehrere Streifen
+    let s = rgb(Kind::Color);
+    let r = pack(&s, &[&im]);
+    let f = encode(&s, &r).unwrap();
+    assert!(f.windows(4).filter(|w| w == b"IDAT").count() > 2);
+    assert!(decode(Format::Png, &f).unwrap().px == r.px);
+}

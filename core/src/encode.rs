@@ -44,21 +44,115 @@ pub fn decode(fmt: Format, data: &[u8]) -> Result<Raster, String> {
     Ok(Raster { w, h, px })
 }
 
-fn png(spec: &Spec, r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut e = png::Encoder::new(&mut out, r.w as u32, r.h as u32);
-    e.set_color(if alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
-    e.set_depth(png::BitDepth::Eight);
-    e.set_compression(png::Compression::Balanced);
-    e.set_filter(png::Filter::Adaptive);
-    if spec.kind == Kind::Color {
-        e.set_source_srgb(png::SrgbRenderingIntent::Perceptual); // Zahlenwerte bekommen keine Farbangabe
+/// Filter je Zeile: der mit der kleinsten Summe gewinnt, so rät es die PNG-Norm
+fn filter(prev: Option<&[u8]>, cur: &[u8], n: usize, tmp: &mut [Vec<u8>; 5], out: &mut Vec<u8>) {
+    let mut best = (u64::MAX, 0);
+    for (f, t) in tmp.iter_mut().enumerate() {
+        t.clear();
+        t.extend((0..cur.len()).map(|i| {
+            let a = if i >= n { cur[i - n] as i32 } else { 0 };
+            let b = prev.map_or(0, |p| p[i] as i32);
+            let c = if i >= n { prev.map_or(0, |p| p[i - n] as i32) } else { 0 };
+            let guess = match f {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                _ => {
+                    let (pa, pb, pc) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs());
+                    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                }
+            };
+            (cur[i] as i32 - guess) as u8
+        }));
+        let sum = t.iter().map(|v| (*v as i8).unsigned_abs() as u64).sum::<u64>();
+        if sum < best.0 {
+            best = (sum, f);
+        }
     }
-    let fail = |e: png::EncodingError| format!("PNG nicht speicherbar: {e}");
-    let mut w = e.write_header().map_err(fail)?;
-    w.write_image_data(px).map_err(fail)?;
-    w.finish().map_err(fail)?;
+    out.push(best.1 as u8);
+    out.extend_from_slice(&tmp[best.1]);
+}
+
+/// PNG in Streifen, die gleichzeitig gepackt werden. Zusammen ergeben sie einen normalen Datenstrom.
+fn png(spec: &Spec, r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
+    use flate2::{Compress, Compression, FlushCompress};
+    let n = if alpha { 4 } else { 3 };
+    let line = r.w * n;
+    let rows = (4 * 1024 * 1024 / line).clamp(16, 512);
+    let count = r.h.div_ceil(rows);
+    let strips: Vec<(Vec<u8>, u32, usize)> = (0..count)
+        .into_par_iter()
+        .map(|k| {
+            let (y0, y1) = (k * rows, ((k + 1) * rows).min(r.h));
+            let mut raw = Vec::with_capacity((y1 - y0) * (line + 1));
+            let mut tmp: [Vec<u8>; 5] = Default::default();
+            for y in y0..y1 {
+                let prev = (y > 0).then(|| &px[(y - 1) * line..y * line]);
+                filter(prev, &px[y * line..(y + 1) * line], n, &mut tmp, &mut raw);
+            }
+            let mut z = Compress::new(Compression::new(6), false);
+            let mut out = Vec::with_capacity(raw.len() + raw.len() / 100 + 1024);
+            let end = if k + 1 == count { FlushCompress::Finish } else { FlushCompress::Sync };
+            loop {
+                let room = out.capacity();
+                z.compress_vec(&raw[z.total_in() as usize..], &mut out, end).map_err(|e| e.to_string())?;
+                if z.total_in() as usize == raw.len() && out.len() < room {
+                    break;
+                }
+                out.reserve(64 * 1024);
+            }
+            Ok((out, adler(&raw), raw.len()))
+        })
+        .collect::<Result<_, String>>()
+        .map_err(|e| format!("PNG nicht speicherbar: {e}"))?;
+
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut head = Vec::new();
+    head.extend_from_slice(&(r.w as u32).to_be_bytes());
+    head.extend_from_slice(&(r.h as u32).to_be_bytes());
+    head.extend_from_slice(&[8, if alpha { 6 } else { 2 }, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &[&head]);
+    if spec.kind == Kind::Color {
+        chunk(&mut out, b"sRGB", &[&[0]]); // Zahlenwerte bekommen keine Farbangabe
+    }
+    let sum = strips.iter().fold(1, |s, (_, a, len)| adler_join(s, *a, *len)).to_be_bytes();
+    for (k, (z, ..)) in strips.iter().enumerate() {
+        let (first, last): (&[u8], &[u8]) = (if k == 0 { &[0x78, 0x9c] } else { &[] }, if k + 1 == count { &sum } else { &[] });
+        chunk(&mut out, b"IDAT", &[first, z, last]);
+    }
+    chunk(&mut out, b"IEND", &[]);
     Ok(out)
+}
+
+fn chunk(out: &mut Vec<u8>, name: &[u8; 4], parts: &[&[u8]]) {
+    out.extend_from_slice(&(parts.iter().map(|p| p.len()).sum::<usize>() as u32).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    for p in std::iter::once(&name[..]).chain(parts.iter().copied()) {
+        crc.update(p);
+        out.extend_from_slice(p);
+    }
+    out.extend_from_slice(&crc.sum().to_be_bytes());
+}
+
+const ADLER: u32 = 65521;
+fn adler(d: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for c in d.chunks(5552) {
+        c.iter().for_each(|v| {
+            a += *v as u32;
+            b += a;
+        });
+        (a, b) = (a % ADLER, b % ADLER);
+    }
+    b << 16 | a
+}
+/// Prüfsumme zweier Teile hintereinander
+fn adler_join(x: u32, y: u32, len: usize) -> u32 {
+    let (a1, b1, a2, b2, m) = ((x & 0xffff) as u64, (x >> 16) as u64, (y & 0xffff) as u64, (y >> 16) as u64, ADLER as u64);
+    let a = (a1 + a2 + m - 1) % m;
+    let b = (b1 + b2 + (len as u64 % m) * (a1 + m - 1)) % m;
+    (b as u32) << 16 | a as u32
 }
 
 fn jpg(spec: &Spec, r: &Raster, px: &[u8]) -> Result<Vec<u8>, String> {
