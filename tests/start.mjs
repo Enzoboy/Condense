@@ -1,4 +1,5 @@
 // Startet das fertige Programm unter Windows, lädt Texturen, exportiert und prüft die Dateien Pixel für Pixel.
+// Die Fernsteuerung kommt aus einer Richtlinie, siehe .github/workflows/windows.yml.
 // Aufruf: node tests/start.mjs <condense.exe> <Ordner für Bilder und Dateien>
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,7 +27,7 @@ tga('Wand_BaseColor.tga', (x, y) => [180, (x + y) >> 1, 60]);
 const read = (file) => { const b = fs.readFileSync(path.join(out, 'Wand', file)), n = b[16] / 8; return (x, y) => { const i = 18 + b[0] + (y * N + x) * n; return [b[i + 2], b[i + 1], b[i]]; }; };
 const same = (what, get, want) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const a = get(x, y), b = want(x, y); if (a.some((v, i) => v !== b[i])) throw new Error(`${what}: ${x},${y} ist ${a}, erwartet ${b}`); } console.log('ok  ' + what); };
 
-const app = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' } });
+const app = spawn(exe);
 app.on('exit', (c) => console.log('Programm beendet: ' + c));
 let code = 1;
 try {
