@@ -1632,7 +1632,11 @@ class App {
         if (b.tagName !== 'BUTTON' || !b.textContent.trim()) b.setAttribute('aria-label', b.dataset.info.split('|')[0]);
       });
     const T = this.el.talk;
-    if (T && this.stick !== false) T.scrollTop = T.scrollHeight;
+    // Mitlaufen nur, wenn etwas dazukam. Sonst zöge jede Bewegung der Maus den Verlauf wieder nach unten
+    const tall = T ? T.scrollHeight + '/' + T.clientHeight : '';
+    if (T && this.stick !== false && (tall !== this.tall || T !== this.tallOf)) T.scrollTop = T.scrollHeight;
+    this.tall = tall;
+    this.tallOf = T;
     this.cables();
     this.paint();
   }
