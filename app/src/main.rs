@@ -2,15 +2,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cache;
+mod project;
 
 use cache::Cache;
 use condense_core::{decode, encode, measure, pack, write, Image, Measure, Raster, Spec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 const READABLE: [&str; 8] = ["png", "jpg", "jpeg", "tga", "tif", "tiff", "webp", "bmp"];
 /// Größte Kante der Bilder, die nur zur Anzeige an die Oberfläche gehen
@@ -280,7 +282,7 @@ async fn export_one(spec: Spec, paths: Vec<PathBuf>, target: Target, loaded: Vec
 #[tauri::command]
 async fn pick_files(window: WebviewWindow) -> Result<Vec<PathBuf>, String> {
     heavy(move || {
-        let l = window.dialog().file().set_parent(&window).set_title("Texturen öffnen").add_filter("Texturen", &READABLE).blocking_pick_files();
+        let l = window.dialog().file().set_parent(&window).set_title("Öffnen").add_filter("Texturen und Projekte", &[&READABLE[..], &[project::EXT]].concat()).blocking_pick_files();
         Ok(l.unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect())
     })
     .await
@@ -298,18 +300,204 @@ async fn pick_folder(window: WebviewWindow, start: Option<PathBuf>) -> Result<Op
     .await
 }
 
+fn replace_box(window: &WebviewWindow, count: usize) -> bool {
+    let text = if count == 1 { "Eine Datei ist schon da. Ersetzen?".to_string() } else { format!("{count} Dateien sind schon da. Ersetzen?") };
+    window
+        .dialog()
+        .message(text)
+        .title("Condense")
+        .parent(window)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Ersetzen".into(), "Abbrechen".into()))
+        .blocking_show()
+}
+
 #[tauri::command]
 async fn ask_replace(window: WebviewWindow, count: usize) -> Result<bool, String> {
+    heavy(move || Ok(replace_box(&window, count))).await
+}
+
+/// Was die Oberfläche zuletzt gemeldet hat. Das Schließen entscheidet damit ohne sie.
+#[derive(Default)]
+struct Session {
+    name: Mutex<String>,
+    dirty: AtomicBool,
+    asking: AtomicBool,
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Answer {
+    Save,
+    Drop,
+    Stay,
+}
+
+fn ask_save_box(app: &AppHandle, window: Option<&WebviewWindow>) -> Answer {
+    let name = app.state::<Session>().name.lock().unwrap().clone();
+    let (yes, no) = ("Speichern", "Nicht speichern");
+    let mut d = app
+        .dialog()
+        .message(if name.is_empty() { "Das Projekt ist noch nicht gespeichert.".to_string() } else { format!("„{name}“ hat ungespeicherte Änderungen.") })
+        .title("Condense")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(yes.into(), no.into(), "Abbrechen".into()));
+    if let Some(w) = window {
+        d = d.parent(w);
+    }
+    match d.blocking_show_with_result() {
+        MessageDialogResult::Yes => Answer::Save,
+        MessageDialogResult::No => Answer::Drop,
+        MessageDialogResult::Custom(t) if t == yes => Answer::Save,
+        MessageDialogResult::Custom(t) if t == no => Answer::Drop,
+        _ => Answer::Stay,
+    }
+}
+
+#[tauri::command]
+async fn ask_save(window: WebviewWindow) -> Result<Answer, String> {
+    heavy(move || Ok(ask_save_box(window.app_handle(), Some(&window)))).await
+}
+
+#[tauri::command]
+fn report(window: WebviewWindow, session: State<'_, Session>, name: String, dirty: bool) {
+    let title = match (name.is_empty(), dirty) {
+        (true, false) => "Condense".to_string(),
+        (true, true) => "Ohne Namen* - Condense".to_string(),
+        (false, d) => format!("{name}{} - Condense", if d { "*" } else { "" }),
+    };
+    let _ = window.set_title(&title);
+    *session.name.lock().unwrap() = name;
+    session.dirty.store(dirty, Ordering::Relaxed);
+}
+
+/// Nach dem Speichern beim Schließen
+#[tauri::command]
+fn quit(window: WebviewWindow) {
+    let _ = window.destroy();
+}
+
+fn on_window(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle().clone();
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let s = app.state::<Session>();
+            if !s.dirty.load(Ordering::Relaxed) {
+                return;
+            }
+            api.prevent_close();
+            if s.asking.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                let w = app.get_webview_window("main");
+                let a = ask_save_box(&app, w.as_ref());
+                app.state::<Session>().asking.store(false, Ordering::Relaxed);
+                match (a, w) {
+                    (Answer::Save, _) => drop(app.emit("save-and-quit", ())),
+                    (Answer::Drop, Some(w)) => drop(w.destroy()),
+                    _ => {}
+                }
+            });
+        }
+        WindowEvent::Destroyed => {
+            if let Some(b) = app.try_state::<project::Backup>() {
+                b.end();
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tauri::command]
+async fn save_project(path: PathBuf, doc: serde_json::Value, app: AppHandle) -> Result<(), String> {
     heavy(move || {
-        let text = if count == 1 { "Eine Datei ist schon da. Ersetzen?".to_string() } else { format!("{count} Dateien sind schon da. Ersetzen?") };
-        Ok(window
+        project::save(&path, doc)?;
+        app.state::<project::Backup>().clear();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_project(path: PathBuf) -> Result<serde_json::Value, String> {
+    heavy(move || project::open(&path)).await
+}
+
+/// `None` löscht die Sicherung, denn dann gibt es nichts zu retten
+#[tauri::command]
+async fn backup(data: Option<serde_json::Value>, app: AppHandle) -> Result<(), String> {
+    heavy(move || {
+        let b = app.state::<project::Backup>();
+        match data {
+            Some(d) => b.write(&d),
+            None => {
+                b.clear();
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct Begin {
+    /// Datei, mit der das Programm gestartet wurde
+    open: Option<PathBuf>,
+    /// Stand vor einem Absturz, wenn der Nutzer ihn haben will
+    backup: Option<serde_json::Value>,
+}
+
+#[tauri::command]
+async fn begin(window: WebviewWindow) -> Result<Begin, String> {
+    heavy(move || {
+        let left = window.state::<project::Backup>().left();
+        let read = |p: &PathBuf| std::fs::read(p).ok().and_then(|d| serde_json::from_slice(&d).ok());
+        let mut backup = left.iter().find_map(read);
+        if backup.is_some() {
+            let yes = window
+                .dialog()
+                .message("Condense wurde nicht richtig beendet. Den letzten Stand wiederherstellen?")
+                .title("Condense")
+                .parent(&window)
+                .buttons(MessageDialogButtons::OkCancelCustom("Wiederherstellen".into(), "Verwerfen".into()))
+                .blocking_show();
+            if !yes {
+                backup = None;
+            }
+            left.iter().for_each(|p| drop(std::fs::remove_file(p)));
+        }
+        Ok(Begin { open: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()).and_then(|p| std::path::absolute(p).ok()), backup })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_save(window: WebviewWindow, name: String, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    heavy(move || {
+        let mut d = window
             .dialog()
-            .message(text)
-            .title("Condense")
-            .parent(&window)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom("Ersetzen".into(), "Abbrechen".into()))
-            .blocking_show())
+            .file()
+            .set_parent(&window)
+            .set_title("Projekt speichern")
+            .add_filter("Condense-Projekt", &[project::EXT])
+            .set_file_name(format!("{}.{}", write::clean(&name), project::EXT));
+        if let Some(s) = start.filter(|s| s.is_dir()) {
+            d = d.set_directory(s);
+        }
+        let Some(p) = d.blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(project::EXT)) {
+            return Ok(Some(p));
+        }
+        let mut full = p.into_os_string();
+        full.push(".");
+        full.push(project::EXT);
+        let full = PathBuf::from(full);
+        // Nach der ergänzten Endung hat der Dialog nicht gefragt
+        if full.exists() && !replace_box(&window, 1) {
+            return Ok(None);
+        }
+        Ok(Some(full))
     })
     .await
 }
@@ -330,8 +518,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace])
+        .manage(Session::default())
+        .on_window_event(on_window)
+        .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace, ask_save, report, quit, save_project, open_project, backup, begin, pick_save])
         .setup(|app| {
+            app.manage(project::Backup::new(&app.path().app_local_data_dir()?.join("sicherung")));
             fit(app.handle())?;
             Ok(())
         })

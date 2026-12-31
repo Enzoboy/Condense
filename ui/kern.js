@@ -24,6 +24,16 @@ export const kern = {
   check: (targets, loaded) => call('check_targets', { targets, loaded }),
   write: (job, target, loaded) => call('export_one', { ...job, target, loaded }),
 
+  begin: () => call('begin'),
+  pickSave: (name, start) => call('pick_save', { name, start: start || null }),
+  saveProject: (path, doc) => call('save_project', { path, doc }),
+  openProject: (path) => call('open_project', { path }),
+  backup: (data) => call('backup', { data }),
+  askSave: () => call('ask_save'),
+  report: (name, dirty) => call('report', { name, dirty }),
+  quit: () => call('quit'),
+  onSaveAndQuit: (f) => window.__TAURI__.event.listen('save-and-quit', f),
+
   async open(path) {
     const { head: t, take } = frame(await call('open', { path }));
     return { ...t, path, pv: { w: t.pw, h: t.ph, d: take(Uint8Array, t.pw * t.ph * 4) } };

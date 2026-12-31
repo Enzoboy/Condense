@@ -4,6 +4,7 @@ import { IC } from './icons.js';
 import { kern } from './kern.js';
 import { CH, FMT, KIND, LIMIT, OK, PRESET, checks, empty, hasA, ids, kb, light, lossy, nf, outputs, px, sizes, uses } from './model.js';
 import { guess, guessDir, packName } from './namen.js';
+import { fromFile, toFile } from './projekt.js';
 import { start } from './runtime.js';
 
 class App {
@@ -699,30 +700,23 @@ class App {
     if (!this.loading && !this.busy) this.load(await kern.pickFiles());
   }
   async load(paths) {
-    // Dateien und Ordner. Der Dateiname bestimmt Paket und Typ
+    // Dateien, Ordner oder ein Projekt. Der Dateiname bestimmt Paket und Typ
     if (!paths || !paths.length) return;
+    const project = paths.find((p) => /\.condense$/i.test(p));
+    if (project) return this.openProject(project);
+    await this.alone(async () => {
+      const { files, skipped } = await kern.scan(paths);
+      if (!files.length) return this.say('Keine Texturen gefunden. Condense liest PNG, TIFF, TGA, WebP, JPG und BMP.', true);
+      const { got, bad } = await this.read(files);
+      this.place(files.map((f) => got.get(f)).filter(Boolean), bad, skipped);
+    });
+  }
+  async alone(f) {
+    // Laden, Speichern und Export laufen nie zugleich
     if (this.loading || this.busy) return this.say('Warte, bis Condense fertig ist.', true);
     this.loading = true;
     try {
-      const { files, skipped } = await kern.scan(paths);
-      if (!files.length) return this.say('Keine Texturen gefunden. Condense liest PNG, TIFF, TGA, WebP, JPG und BMP.', true);
-      const got = new Array(files.length),
-        bad = [];
-      let next = 0,
-        done = 0;
-      const run = async () => {
-        while (next < files.length) {
-          const i = next++;
-          try {
-            got[i] = await kern.open(files[i]);
-          } catch (e) {
-            bad.push(files[i].split(/[\\/]/).pop() + ': ' + e);
-          }
-          this.setState({ prog: ++done / files.length, msg: done + ' von ' + files.length + ' Texturen', bad: false });
-        }
-      };
-      await Promise.all([run(), run(), run()]);
-      this.place(got.filter(Boolean), bad, skipped);
+      return await f();
     } catch (e) {
       this.say(String(e), true);
     } finally {
@@ -730,15 +724,158 @@ class App {
       this.setState({ prog: 0 });
     }
   }
+  async read(files) {
+    const got = new Map(),
+      bad = [];
+    let next = 0,
+      done = 0;
+    const run = async () => {
+      while (next < files.length) {
+        const f = files[next++];
+        try {
+          got.set(f, await kern.open(f));
+        } catch (e) {
+          bad.push(f.split(/[\\/]/).pop() + ': ' + e);
+        }
+        this.setState({ prog: ++done / files.length, msg: done + ' von ' + files.length + ' Texturen', bad: false });
+      }
+    };
+    await Promise.all([run(), run(), run()]);
+    return { got, bad };
+  }
+  // ---------- Projekt ----------
+  mark(s) {
+    // Was zum Projekt gehört. mats wird bei jeder Änderung neu angelegt, darum genügt der Vergleich der Verweise
+    return [s.mats, s.all, s.tree, s.dir];
+  }
+  get dirty() {
+    const s = this.state;
+    if (s.mats[0].leer && !this.file) return false;
+    return !this.saved || this.mark(s).some((x, i) => x !== this.saved[i]);
+  }
+  get title() {
+    return this.file
+      ? this.file
+          .split(/[\\/]/)
+          .pop()
+          .replace(/\.condense$/i, '')
+      : '';
+  }
+  async saveProject(as) {
+    if (this.state.mats[0].leer && !this.file) return this.say('Öffne zuerst Texturen.', true);
+    return this.alone(async () => {
+      const s = this.state,
+        first = s.mats[0];
+      const to =
+        (!as && this.file) ||
+        (await kern.pickSave(this.title || first.name, (this.file || (first.tex[0] ? first.tex[0].path : '')).replace(/[\\/][^\\/]*$/, '')));
+      if (!to) return;
+      const doc = this.state; // der Dialog kann dauern
+      await kern.saveProject(to, toFile(doc));
+      this.file = to;
+      this.saved = this.mark(doc);
+      this.say(this.title + ' gespeichert.');
+      return true;
+    });
+  }
+  async leave() {
+    // Vor dem Wechsel in ein anderes Projekt
+    if (!this.dirty) return true;
+    const a = await kern.askSave();
+    return a === 'drop' || (a === 'save' && !!(await this.saveProject()));
+  }
+  async openProject(path) {
+    if (this.loading || this.busy) return this.say('Warte, bis Condense fertig ist.', true);
+    if (!(await this.leave())) return;
+    await this.alone(async () => this.show(await kern.openProject(path), path));
+  }
+  async show(doc, path, note) {
+    const files = [
+      ...new Set((Array.isArray(doc.mats) ? doc.mats : []).flatMap((m) => (m && Array.isArray(m.tex) ? m.tex : [])).map((t) => t && t.path)),
+    ].filter((p) => typeof p === 'string');
+    const { got } = await this.read(files);
+    const s = fromFile(doc, got),
+      n = files.length - got.size;
+    if (!s.mats.length) s.mats = [this.blank()];
+    this.hist = [];
+    this.redo = [];
+    this.last = {};
+    this.file = path;
+    this.setState({
+      ...s,
+      out: (s.mats[s.cur].outs[2] || s.mats[s.cur].outs[0]).id,
+      slot: -1,
+      tx: null,
+      left: 0,
+      fin: {},
+      xp: false,
+      show: false,
+      side: '',
+      msg:
+        (note || this.title + ' geöffnet.') +
+        (n ? ' ' + (n === 1 ? '1 Textur fehlt.' : n + ' Texturen fehlen.') + ' Zieh ihren Ordner ins Fenster.' : ''),
+      bad: n > 0,
+    });
+    this.saved = note ? null : this.mark(this.state);
+    this.trim();
+  }
+  async fresh() {
+    if (this.loading || this.busy || !(await this.leave())) return;
+    this.hist = [];
+    this.redo = [];
+    this.last = {};
+    this.file = '';
+    this.saved = null;
+    const mats = [this.blank()];
+    this.setState({ mats, cur: 0, out: mats[0].outs[2].id, slot: -1, tx: null, fin: {}, xp: false, side: '', msg: 'Neues Projekt.', bad: false });
+  }
+  async begin() {
+    kern.onSaveAndQuit(async () => {
+      if (await this.saveProject()) kern.quit();
+    });
+    setInterval(() => this.backup(), 120000);
+    const b = await kern.begin();
+    if (b.backup) await this.alone(() => this.show(b.backup.doc, b.backup.file || '', 'Der letzte Stand ist wieder da.'));
+    else if (b.open) await this.load([b.open]);
+  }
+  backup() {
+    // Sicherung für den Fall eines Absturzes
+    const now = this.dirty ? this.mark(this.state) : null;
+    if (now ? this.kept && now.every((x, i) => x === this.kept[i]) : !this.kept) return;
+    this.kept = now;
+    return kern.backup(now && { file: this.file || '', doc: toFile(this.state) }).catch(() => {
+      this.kept = null;
+    });
+  }
   place(list, bad, skipped) {
     // Geladene Texturen auf Pakete verteilen
-    if (!list.length) return this.say(bad[0] || 'Diese Dateien sind nicht lesbar.', true);
+    const count = list.length;
+    if (!count) return this.say(bad[0] || 'Diese Dateien sind nicht lesbar.', true);
     this.save();
     let mats = this.state.mats.filter((m) => !m.leer);
     const G = new Map();
+    list = list.filter((f) => {
+      // Fehlende Dateien eines Projekts bekommen hier ihren neuen Ort
+      const hit = (t) => t.fehlt && t.name.toLowerCase() === f.name.toLowerCase();
+      const m = mats.find((q) => q.tex.some(hit));
+      if (!m || mats.some((q) => q.tex.some((t) => t.path === f.path && !t.fehlt))) return true;
+      const old = m.tex.find(hit);
+      mats = mats.map((q) =>
+        q !== m
+          ? q
+          : {
+              ...q,
+              src: q.src.startsWith(old.path.slice(0, -f.name.length) + '|')
+                ? f.path.slice(0, -f.name.length) + q.src.slice(old.path.length - f.name.length)
+                : q.src,
+              tex: q.tex.map((t) => (t === old ? { ...t, ...f, fehlt: false } : t)),
+            },
+      );
+      return false;
+    });
     list.forEach((f) => {
       if (mats.some((m) => m.tex.some((t) => t.path === f.path))) {
-        mats = mats.map((m) => ({ ...m, tex: m.tex.map((t) => (t.path === f.path ? { ...t, ...f } : t)) }));
+        mats = mats.map((m) => ({ ...m, tex: m.tex.map((t) => (t.path === f.path ? { ...t, ...f, fehlt: false } : t)) }));
         return;
       } // schon da: nur auffrischen
       const name = packName(f.name, f.folder),
@@ -766,7 +903,7 @@ class App {
         0,
         mats.findIndex((m) => m.id === (first || this.m().id)),
       ),
-      n = list.length,
+      n = count,
       note = [bad.length ? bad.length + ' nicht lesbar. ' + bad[0] : '', skipped ? skipped + ' andere Dateien übersprungen.' : '']
         .filter(Boolean)
         .join(' ');
@@ -1078,7 +1215,7 @@ class App {
       'keydown',
       (e) => {
         const k = e.key.toLowerCase();
-        if (k === 'f5' || k === 'f3' || k === 'f7' || (e.ctrlKey && 'rpfgju'.includes(k))) e.preventDefault();
+        if (k === 'f5' || k === 'f3' || k === 'f7' || (e.ctrlKey && 'rpfgjun'.includes(k))) e.preventDefault();
       },
       true,
     );
@@ -1090,6 +1227,11 @@ class App {
       R.focus({ preventScroll: true });
     this.wasD = this.state.dd;
     this.wasX = this.state.xp;
+    const told = this.title + '|' + this.dirty;
+    if (this.told !== told) {
+      this.told = told;
+      kern.report(this.title, this.dirty);
+    }
     if (this.at !== this.state.cur) {
       this.at = this.state.cur;
       const c = this.el.root && this.el.root.querySelector('.pk.on');
@@ -1314,7 +1456,7 @@ class App {
     if (!B || !this.el.mini || !this.el.mini.clientWidth) return;
     const f = this.find(m),
       g = Object.fromEntries(m.outs.map((o) => [o.id, this.full(o)]));
-    const wait = B.k.length && m.outs.some((o) => !g[o.id] && o.slots.some((y) => y.tex));
+    const wait = B.k.length && m.outs.some((o) => !g[o.id] && !(this.last[o.id] || {}).fail && o.slots.some((y) => y.tex));
     [this.el.ball, this.el.mini].forEach((c) => {
       c.style.opacity = wait ? 0.3 : 1;
     });
@@ -1524,7 +1666,8 @@ class App {
       k = e.key.toLowerCase(),
       ct = e.ctrlKey || e.metaKey,
       no = () => e.preventDefault();
-    if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+    if (e.target.tagName === 'INPUT' && e.target.type === 'text' && !(ct && k === 's')) return;
+    if (ct && k === 's') e.target.blur();
     if (this.m().leer && !ct && k !== 'f1' && k !== 'escape') return;
     if (s.dd) {
       if (k === 'escape') {
@@ -1555,11 +1698,15 @@ class App {
       }
       if (k === 's') {
         no();
-        return this.say('Projekte speichern kommt später.');
+        return this.saveProject(e.shiftKey);
       }
       if (k === 'o') {
         no();
         return this.pick();
+      }
+      if (k === 'n') {
+        no();
+        return this.fresh();
       }
       if (/^[1-3]$/.test(k)) {
         no();
@@ -1761,6 +1908,11 @@ class App {
       },
       isFile: s.file,
       pick: () => this.pick(),
+      goSave: () => this.saveProject(false),
+      saveC: this.dirty ? '#e9e9e9' : 'inherit',
+      saveI:
+        (this.title ? this.title + ': ' : '') +
+        (m.leer && !this.file ? 'Speichert das Projekt.' : this.dirty ? 'Es gibt ungespeicherte Änderungen.' : 'Alles ist gespeichert.'),
       noop: (e) => e.preventDefault(),
       lays: [
         ['la', 'Packen und Vorschau'],
@@ -2160,7 +2312,7 @@ class App {
           'Größe|Bestimmt die längste Kante in Pixeln.|Die Ausgabe wird nie größer als die größte Quelle.',
         ),
       ],
-      px: R ? nf(R.W) + ' × ' + nf(R.H) : '',
+      px: R && !R.fail ? nf(R.W) + ' × ' + nf(R.H) : '',
       isN: o.type === 'normal',
       dirs:
         o.type === 'normal'
@@ -2266,6 +2418,9 @@ class App {
         ['Rückgängig', 'Strg + Z'],
         ['Wiederholen', 'Strg + Y'],
         ['Öffnen', 'Strg + O'],
+        ['Neues Projekt', 'Strg + N'],
+        ['Speichern', 'Strg + S'],
+        ['Speichern unter', 'Umschalt + Strg + S'],
         ['Paket wechseln', 'Pfeil auf, ab'],
         ['Export', 'Strg + E'],
       ].map((k) => ({ a: k[0], b: k[1] })),
@@ -2274,3 +2429,4 @@ class App {
 }
 
 window.condense = start(App, document.querySelector('#host'));
+window.condense.begin().catch((e) => window.condense.say(String(e), true));

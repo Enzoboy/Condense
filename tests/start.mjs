@@ -1,7 +1,7 @@
 // Startet das fertige Programm unter Windows, lädt Texturen, exportiert und prüft die Dateien Pixel für Pixel.
 // Die Fernsteuerung kommt aus einer Richtlinie, siehe .github/workflows/windows.yml.
 // Aufruf: node tests/start.mjs <condense.exe> <Ordner für Bilder und Dateien>
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
@@ -27,17 +27,22 @@ tga('Wand_BaseColor.tga', (x, y) => [180, (x + y) >> 1, 60]);
 const read = (file) => { const b = fs.readFileSync(path.join(out, 'Wand', file)), n = b[16] / 8; return (x, y) => { const i = 18 + b[0] + (y * N + x) * n; return [b[i + 2], b[i + 1], b[i]]; }; };
 const same = (what, get, want) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const a = get(x, y), b = want(x, y); if (a.some((v, i) => v !== b[i])) throw new Error(`${what}: ${x},${y} ist ${a}, erwartet ${b}`); } console.log('ok  ' + what); };
 
-const app = spawn(exe);
-app.on('exit', (c) => console.log('Programm beendet: ' + c));
-let code = 1;
-try {
-  let browser;
-  for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:9333'); } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 500)); } }
-  let page;
-  for (let i = 0; !page && i < 40; i++) { page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri/.test(p.url())); if (!page) await new Promise((r) => setTimeout(r, 250)); }
-  const bad = [];
+let app;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
+async function start(...args) {
+  app = spawn(exe, args);
+  app.on('exit', (c) => console.log('Programm beendet: ' + c));
+  let browser, page;
+  for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:9333'); } catch (e) { if (i > 40) throw e; await sleep(500); } }
+  for (let i = 0; !page && i < 40; i++) { page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri/.test(p.url())); if (!page) await sleep(250); }
   page.on('pageerror', (e) => bad.push(String(e)));
   await page.waitForFunction(() => window.condense);
+  return page;
+}
+const state = () => { const s = window.condense.state; return JSON.stringify([s.all, s.tree, s.mats.map((m) => [m.name, m.on, m.tex.map((t) => [t.name, t.kind, t.dir, !!t.fehlt, t.w]), m.outs.map((o) => [o.name, o.fmt, o.less, o.max, o.dir, o.slots.map((y) => [m.tex.findIndex((t) => t.id === y.tex), y.ch, !!y.inv, y.val])])])]); };
+let code = 1;
+try {
+  let page = await start();
   await page.screenshot({ path: path.join(work, '1-start.png') });
   await page.evaluate((p) => window.condense.load([p]), path.dirname(src));
   const ready = () => { const c = window.condense; return !c.on && !c.state.mats[0].leer && c.state.mats.every((m) => m.outs.every((o) => c.last[o.id] && c.last[o.id].k === c.key(m, o))); };
@@ -57,8 +62,25 @@ try {
   same('ORM: AO, Roughness und Metallic liegen auf R, G und B', read('Wand_ORM.tga'), (x, y) => [ao(x, y), rough(x, y), metal(x, y)]);
   same('Normal OpenGL ist unverändert', read('Wand_Normal_GL.tga'), nrm);
   same('Normal DirectX hat ein gedrehtes Grün', read('Wand_Normal_DX.tga'), (x, y) => { const [r, g, b] = nrm(x, y); return [r, 255 - g, b]; });
+  // Projekt speichern, Ordner umbenennen, mit der Projektdatei starten
+  await page.evaluate((f) => { window.condense.file = f; return window.condense.saveProject(); }, path.join(work, 'quellen', 'Haus.condense'));
+  const want = await page.evaluate(state);
+  await page.waitForTimeout(300);
+  await new Promise((r) => { app.once('exit', r); execFileSync('taskkill', ['/PID', String(app.pid)]); }); // wie ein Klick auf das Kreuz
+  const kept = fs.readdirSync(path.join(process.env.LOCALAPPDATA, 'de.alchemist.condense', 'sicherung'));
+  if (kept.length) throw new Error('Sicherung blieb liegen: ' + kept);
+  await sleep(1500);
+  fs.renameSync(path.join(work, 'quellen'), path.join(work, 'umgezogen'));
+  page = await start(path.join(work, 'umgezogen', 'Haus.condense'));
+  await page.waitForFunction(() => /geöffnet/.test(window.condense.state.msg));
+  const now = await page.evaluate(state);
+  if (now !== want) throw new Error('Projekt ist anders:\n' + want + '\n' + now);
+  await page.waitForFunction(ready);
+  if (await page.evaluate(() => window.condense.dirty)) throw new Error('Projekt gilt sofort als geändert');
+  console.log('ok  Projekt ist nach dem Umzug des Ordners gleich');
+  await page.screenshot({ path: path.join(work, '4-projekt.png') });
   console.log('Schrift: ' + (await page.evaluate(() => document.fonts.check('12px Bahnschrift'))));
   if (bad.length) throw new Error(bad.join('\n'));
   code = 0;
-} catch (e) { console.error(e); } finally { app.kill(); }
+} catch (e) { console.error(e); } finally { if (app) app.kill(); }
 process.exit(code);

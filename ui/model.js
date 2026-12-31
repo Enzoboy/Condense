@@ -75,6 +75,8 @@ export function checks(o, R, find) {
   const L = [],
     src = o.slots.map((s) => find(s.tex)),
     kinds = src.filter(Boolean).map((t) => t.kind);
+  const weg = src.find((t) => t && t.fehlt);
+  if (weg) L.push([2, 'Datei fehlt', weg.name + ' ist nicht am alten Ort. Zieh die Datei oder ihren Ordner ins Fenster.']);
   if (o.type === 'color') {
     L.push(
       kinds.length
@@ -98,7 +100,8 @@ export function checks(o, R, find) {
   }
   if (o.fmt === 'jpg' && hasA(o)) L.push([2, 'JPG speichert kein Alpha', 'Der Kanal A geht verloren. Nimm PNG, WebP oder TGA.']);
   if (!R) L.push([0, 'Wird berechnet', 'Die Datei wird gerade gespeichert und nachgemessen.']);
-  else if (R.fail) L.push([2, 'Format nicht verfügbar', R.fail]);
+  else if (R.fail && weg) return L;
+  else if (R.fail) L.push([2, 'Nicht berechnet', R.fail]);
   else if (R && !lossy(o)) L.push([0, 'Verlustfrei gespeichert', 'Die Datei enthält genau die berechneten Werte.']);
   else if (R) {
     const lim = LIMIT[o.type],
@@ -127,6 +130,7 @@ export const OK = {
   'Wird berechnet': 'wait',
 };
 export const px = (t) => {
+  if (t.fehlt) return 'fehlt';
   const n = Math.max(t.w, t.h);
   return n >= 1024 && n % 1024 === 0 ? n / 1024 + 'K' : '' + n;
 };
@@ -134,6 +138,7 @@ export function sizes(m) {
   // Haben alle Texturen eines Pakets die gleiche Größe?
   const g = {};
   m.tex.forEach((t) => {
+    if (t.fehlt) return;
     const k = t.w + ' × ' + t.h;
     (g[k] = g[k] || []).push(KIND[t.kind][0]);
   });
