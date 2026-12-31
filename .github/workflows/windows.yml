@@ -17,6 +17,8 @@ jobs:
             target
           key: win-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
+      - name: Regeln für Claude
+        run: node --test tests/claude.test.mjs
       - name: Tests
         run: cargo test --release --workspace
       - name: Programm und Installer
@@ -49,7 +51,7 @@ jobs:
         run: |
           # Mit Adminrechten liest WebView2 keine Umgebungsvariable, nur die Richtlinie
           reg add 'HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' /v condense.exe /d '--remote-debugging-port=9333' /f
-          npm install --no-save --no-package-lock playwright-core@1
+          npm install --no-save --no-package-lock playwright-core@1 @anthropic-ai/claude-code@latest
           node tests/start.mjs fertig/condense.exe pruefung
       - name: Installer
         run: |

@@ -57,6 +57,35 @@ export function outputs(list, p) {
     ),
   ];
 }
+export function withPreset(m, p) {
+  // Kanäle nach Vorlage, Format und Größe bleiben
+  return {
+    ...m,
+    preset: p,
+    outs: outputs(m.tex, p).map((o) => {
+      const old = m.outs.find((q) => q.type === o.type);
+      return old ? { ...o, fmt: old.fmt, q: old.q, less: old.less, max: old.max } : o;
+    }),
+  };
+}
+export const withoutTex = (m, tid) => ({
+  ...m,
+  tex: m.tex.filter((q) => q.id !== tid),
+  outs: m.outs.map((o) => ({ ...o, slots: o.slots.map((y) => (y.tex === tid ? { ...y, tex: null } : y)) })),
+});
+export function joinTex(m, add) {
+  // Neue Texturen füllen nur leere Kanäle. Einstellungen bleiben
+  const tex = m.tex.concat(add),
+    fresh = outputs(tex, m.preset || 'gltf');
+  return {
+    ...m,
+    tex,
+    outs: m.outs.map((o) => {
+      const n = fresh.find((q) => q.name === o.name);
+      return { ...o, slots: o.slots.map((y, c) => (y.tex || !n ? y : n.slots[c])) };
+    }),
+  };
+}
 export const hasA = (o) => !!(o.slots[3].tex || o.slots[3].used);
 export const lossy = (o) => !o.less; // mit Verlust gibt es nur JPG und WebP, das Menü lässt nichts anderes zu
 export const FMT = {

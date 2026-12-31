@@ -1,4 +1,6 @@
 import { Ball } from './ball.js';
+import { Log, plain } from './chat.js';
+import { change, details, output, overview, packs, pick, texture } from './claude.js';
 import { canvasOf, clamp } from './grund.js';
 import { IC } from './icons.js';
 import { kern } from './kern.js';
@@ -6,6 +8,8 @@ import { CH, FMT, KIND, LIMIT, OK, PRESET, checks, empty, hasA, ids, kb, light, 
 import { guess, guessDir, packName } from './namen.js';
 import { fromFile, toFile } from './projekt.js';
 import { start } from './runtime.js';
+
+const PLAN = { open: 'liegt bereit, nicht gestartet', run: 'läuft', done: 'fertig', part: 'mit Problemen beendet', drop: 'verworfen' };
 
 class App {
   constructor() {
@@ -39,6 +43,8 @@ class App {
           { passive: false },
         );
     };
+    this.log = new Log();
+    this.turnNo = 0;
     this.v4 = { x: 0.06, y: 0.06, s: 0.25, cut: 0.5 };
     this.v2 = { z: 0, x: 0, y: 0 };
     this.v3 = { y: 0.5, p: 0.25, z: 1.26 };
@@ -69,7 +75,9 @@ class App {
       pull: '',
       dd: '',
       chat: false,
-      talk: [],
+      cl: '', // Claude Code: '' noch nicht geprüft, missing, signedout, ready
+      task: '', // was gerade läuft: check, install, login, ask
+      got: 0, // Ergebnis der letzten Installation, 0 heißt gut
       say_: '',
       draft: null,
       info: '',
@@ -282,7 +290,7 @@ class App {
       b = s.mats[i];
     if (!t || !b || b === a) return;
     this.save();
-    let mats = s.mats.map((m) => (m === a ? this.without(m, tid) : m === b ? this.join(m, [t]) : m));
+    let mats = s.mats.map((m) => (m === a ? withoutTex(m, tid) : m === b ? joinTex(m, [t]) : m));
     if (a.tex.length === 1) mats = mats.filter((m) => m.id !== a.id);
     const cur = mats.findIndex((m) => m.id === (a.tex.length === 1 ? b.id : a.id));
     this.setState({
@@ -294,13 +302,6 @@ class App {
       bad: false,
     });
     this.trim();
-  }
-  without(m, tid) {
-    return {
-      ...m,
-      tex: m.tex.filter((q) => q.id !== tid),
-      outs: m.outs.map((o) => ({ ...o, slots: o.slots.map((y) => (y.tex === tid ? { ...y, tex: null } : y)) })),
-    };
   }
   thumb(t, ch, inv) {
     return this.memo('t' + t.id + t.stamp + ch + inv, () => {
@@ -587,14 +588,7 @@ class App {
     const s = this.state;
     const mats = s.mats.map((m, i) => {
       if (i !== s.cur && !s.all) return m;
-      return {
-        ...m,
-        preset: p,
-        outs: outputs(m.tex, p).map((o) => {
-          const old = m.outs.find((q) => q.type === o.type);
-          return old ? { ...o, fmt: old.fmt, q: old.q, less: old.less, max: old.max } : o;
-        }),
-      };
+      return withPreset(m, p);
     });
     this.setState({
       mats,
@@ -638,7 +632,7 @@ class App {
       o = this.o();
     if (s.tx) {
       this.save();
-      let mats = s.mats.map((q) => (q === m ? this.without(q, s.tx) : q));
+      let mats = s.mats.map((q) => (q === m ? withoutTex(q, s.tx) : q));
       if (m.tex.length === 1) mats = mats.filter((q) => q.id !== m.id);
       if (!mats.length) mats = [this.blank()];
       const cur = Math.min(s.cur, mats.length - 1);
@@ -662,38 +656,419 @@ class App {
     this.save();
     this.mat((q) => ({ ...q, preset: '', outs: q.outs.filter((x) => x.id !== o.id) }), { msg: o.name + ' entfernt.', bad: false });
   }
-  ask(t) {
-    // Platzhalter für die spätere Anbindung: nur die Beispiele wirken
-    t = t.trim();
-    if (!t) return;
-    const s = this.state,
-      all = (type, x) => {
-        this.save();
-        this.setState({ mats: this.state.mats.map((m) => ({ ...m, outs: m.outs.map((o) => (!type || o.type === type ? { ...o, ...x } : o)) })) });
-      };
-    let a = 'Ich bin noch nicht verbunden. Probier eines der Beispiele.';
-    if (t === 'Alle Normals auf DirectX') {
-      all('normal', { dir: 'dx' });
-      a = 'Fertig. Alle Normal Maps nutzen jetzt DirectX. Strg + Z nimmt es zurück.';
-    }
-    if (t === 'Alles auf 256') {
-      all('', { max: 256 });
-      a = 'Fertig. Alle Texturen sind höchstens 256 Pixel groß. Strg + Z nimmt es zurück.';
-    }
-    if (t === 'Gibt es Fehler?') {
-      const L = [];
-      s.mats.forEach((m) =>
-        m.outs.forEach((o) => {
-          const c = checks(o, this.last[o.id], this.find(m)).find((x) => x[0]);
-          if (c) L.push(m.name + ', ' + o.name + ': ' + c[1]);
-        }),
-      );
-      a = L.length ? L.join('. ') + '.' : 'Nein. Alle Pakete sind in Ordnung.';
-    }
-    this.setState({ talk: [...this.state.talk, { me: true, t }, { me: false, t: a }], say_: '' });
+  // ---------- Claude ----------
+  openChat() {
+    const s = this.state;
+    if (this.m().leer) return this.say('Öffne zuerst Texturen.', true);
+    this.setState({ chat: !s.chat, lay: !s.chat && s.lay === 1 ? 0 : s.lay });
+    if (s.chat) return;
+    if (!s.cl && !s.task) this.setup('check');
+    this.focusChat();
+  }
+  focusChat() {
     setTimeout(() => {
-      if (this.el.talk) this.el.talk.scrollTop = 1e6;
-    }, 60);
+      const e = this.el.root.querySelector('.say input'),
+        a = document.activeElement;
+      if (e && !this.drag && !(a && a.tagName === 'INPUT' && a !== e)) e.focus({ preventScroll: true });
+    }, 50);
+  }
+  async setup(task) {
+    // Claude Code suchen, installieren oder anmelden. Danach steht der Zustand neu fest
+    if (this.state.task) return;
+    this.setState({ task });
+    let got = 0;
+    try {
+      if (task !== 'check') {
+        const code = await kern.claudeSetup(task === 'install');
+        if (task === 'install') got = code == null ? -1 : code;
+      }
+    } catch (e) {
+      if (task === 'install') got = -1;
+      else this.say(String(e), true);
+    }
+    let cl = 'missing';
+    try {
+      cl = await kern.claudeState();
+    } catch {}
+    this.setState({ task: '', cl, got: cl === 'missing' ? got : 0 });
+    if (cl === 'ready') this.focusChat();
+  }
+  async ask(t) {
+    t = t.trim();
+    if (!t || this.state.task || this.state.cl !== 'ready') return;
+    const run = ++this.turnNo;
+    this.log.ask(t);
+    this.stick = true;
+    this.setState({ task: 'ask', say_: '' });
+    try {
+      await kern.claudeSend(t, this.log.session, run);
+    } catch (e) {
+      if (run !== this.turnNo) return;
+      this.log.does = '';
+      this.log.problem(String(e));
+      this.setState({ task: '', say_: t });
+    }
+  }
+  heard(e) {
+    if (e.run !== this.turnNo) return;
+    this.log.line(e.line);
+    this.setState({ tick: this.state.tick + 1 });
+  }
+  done(e) {
+    if (e.run !== this.turnNo) return;
+    const L = this.log,
+      x = { task: '' };
+    L.does = '';
+    if (L.signedOut) {
+      // Die Nachricht geht nicht verloren, sie steht nach dem Anmelden wieder im Feld
+      x.cl = 'signedout';
+      const i = L.items.map((q) => q.kind).lastIndexOf('me');
+      if (i >= 0 && i === L.items.length - 1) x.say_ = L.items.pop().t;
+    } else if (e.stopped && !L.ended) L.problem('Angehalten. Was schon geändert ist, bleibt.');
+    else if (!L.ended) {
+      L.session = '';
+      L.problem('Claude Code hat sich unerwartet beendet. ' + plain(e.note || ''));
+    }
+    this.setState(x);
+    this.focusChat();
+  }
+  newChat() {
+    if (this.state.task) return;
+    this.log = new Log();
+    this.setState({ tick: this.state.tick + 1 });
+    this.focusChat();
+  }
+  async tool({ id, tool, args }) {
+    let r;
+    try {
+      r = await this.use(tool, args || {});
+    } catch (e) {
+      r = { content: [{ type: 'text', text: (e && e.message) || String(e) }], isError: true };
+    }
+    if (!r.content) r = { content: [{ type: 'text', text: JSON.stringify(r) }] };
+    kern.claudeResult(id, r);
+  }
+  async until(f, ms) {
+    const end = Date.now() + ms;
+    while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 60));
+    return f();
+  }
+  async use(tool, a) {
+    const now = (m, o) => this.current(m, o),
+      calm = (l) => l.every((m) => m.outs.every((o) => now(m, o)));
+    if (!(await this.until(() => !this.loading, 20000))) throw new Error('Condense lädt gerade Dateien. Versuch es später noch einmal.');
+    if (tool === 'pakete_lesen') {
+      const m = a.paket != null && pick(this.state, a.paket);
+      if (m && !now(m, m.outs[0])) this.queue = [...m.outs.map((o) => [m.id, o.id]), ...(this.queue || [])];
+      this.work();
+      await this.until(() => calm(m ? this.state.mats.filter((x) => x.id === m.id) : this.state.mats), 20000);
+      return m
+        ? details(this.state, a.paket, now)
+        : {
+            ...overview(this.state, now, a.ab || 0),
+            zielordner_gewaehlt: !!this.state.dir,
+            exportkarten: this.log.items.filter((x) => x.kind === 'plan').map((x) => PLAN[x.state] + (x.note ? ': ' + x.note : '')),
+          };
+    }
+    if (tool === 'vorschau_ansehen') return this.picture(a);
+    // Beim Ziehen und Tippen hat der Nutzer Vorrang
+    if (!(await this.until(() => !this.drag && !this.held && !this.state.draft, 20000)))
+      throw new Error('Der Nutzer arbeitet gerade selbst. Versuch es noch einmal.');
+    if (this.busy) throw new Error('Der Export läuft gerade. Danach geht es weiter.');
+    if (tool === 'export_vorschlagen') return this.offer(a);
+    if (tool !== 'pakete_aendern') throw new Error('Dieses Werkzeug gibt es nicht.');
+    const s = this.state,
+      { mats, text, notes } = change(s, a.schritte);
+    if (mats === s.mats) return { ergebnis: 'Es war schon alles so eingestellt. Es wurde nichts geändert.' };
+    this.save();
+    const old = this.m(),
+      cur = Math.max(
+        0,
+        mats.findIndex((m) => m.id === old.id),
+      ),
+      o = mats[cur].outs.find((x) => x.id === s.out) || mats[cur].outs.find((x) => x.name === this.o().name) || mats[cur].outs[0];
+    this.setState({
+      mats,
+      cur,
+      out: o.id,
+      slot: o.id === s.out ? s.slot : -1,
+      tx: s.tx && mats[cur].tex.some((t) => t.id === s.tx) ? s.tx : null,
+      fin: {},
+      msg: 'Claude hat etwas geändert.',
+      bad: false,
+    });
+    this.trim();
+    this.log.add({ kind: 'change', t: text, before: s.mats, after: mats });
+    return {
+      ergebnis: 'Geändert.',
+      aenderungen: text,
+      ...(notes.length ? { hinweise: notes.slice(0, 20) } : {}),
+      weiter: 'pakete_lesen zeigt neue Dateigrößen und Fehler.',
+    };
+  }
+  async picture(a) {
+    const s = this.state,
+      m = pick(s, a.paket),
+      n = clamp(Math.round(a.groesse || 512), 128, 1024),
+      look = (c, more) => ({
+        content: [
+          { type: 'image', mimeType: 'image/png', data: c.toDataURL('image/png').split(',')[1] },
+          { type: 'text', text: JSON.stringify({ paket: m.name, ...more }) },
+        ],
+      });
+    if (a.ausgabe == null && a.textur == null) {
+      const g = {};
+      for (const o of m.outs) {
+        const r = this.full(o);
+        g[o.id] = r && r.k === this.key(m, o) ? r : await this.calc(m, o, true);
+      }
+      m.outs.forEach((o) => g[o.id].fail && delete g[o.id]);
+      const B = new Ball(null),
+        dir = this.dress(B, m, g),
+        shape = Math.max(0, ['kugel', 'wuerfel', 'flaeche'].indexOf(a.form));
+      const c = canvasOf(n, n, (d) => {
+        for (let i = 0; i < d.length; i++) d[i] = i % 4 === 3 ? 255 : 34;
+      });
+      c.getContext('2d').drawImage(B.still(n, { shape, show: 0, y: 0.5, p: 0.25, z: 1.12, l: -34, t: 1, dir }), 0, 0);
+      return look(c, { zeigt: 'Material mit allen Ausgaben' });
+    }
+    let r, name;
+    if (a.ausgabe != null) {
+      const o = output(m, a.ausgabe);
+      name = o.name;
+      r = this.full(o);
+      if (!r || r.k !== this.key(m, o)) r = await this.calc(m, o, true);
+      if (r.fail) throw new Error(name + ' lässt sich nicht berechnen: ' + r.fail);
+      r = { w: r.w, h: r.h, d: r.out, W: r.W, H: r.H };
+    } else {
+      const t = texture(m, a.textur);
+      if (t.fehlt) throw new Error('Die Datei ' + t.name + ' fehlt.');
+      name = t.name;
+      const slot = (ch) => ({ tex: t.id, ch, inv: false, val: 0, used: true });
+      r = await kern.before(this.job(m, { type: 'pack', slots: [0, 1, 2, 3].map(slot), fmt: 'png', less: true, q: 90, max: 0, dir: 'gl' }));
+      r = { ...r, W: t.w, H: t.h };
+    }
+    const ch = 'RGBA'.indexOf(a.kanal && a.kanal !== 'RGB' ? a.kanal : '-'),
+      q = Array.isArray(a.ausschnitt) && a.ausschnitt.length === 4 ? a.ausschnitt : [0, 0, 1, 1],
+      x = Math.floor(clamp(q[0], 0, 1) * (r.w - 1)),
+      y = Math.floor(clamp(q[1], 0, 1) * (r.h - 1)),
+      w = clamp(Math.round(q[2] * r.w), 1, r.w - x),
+      h = clamp(Math.round(q[3] * r.h), 1, r.h - y),
+      stat = [0, 1, 2, 3].map(() => [255, 0, 0]);
+    const im = canvasOf(w, h, (d) => {
+        for (let j = 0; j < h; j++)
+          for (let i = 0; i < w; i++) {
+            const p = ((y + j) * r.w + x + i) * 4,
+              e = (j * w + i) * 4;
+            for (let c = 0; c < 4; c++) {
+              const v = r.d[p + c],
+                t = stat[c];
+              if (v < t[0]) t[0] = v;
+              if (v > t[1]) t[1] = v;
+              t[2] += v;
+              d[e + c] = c === 3 ? 255 : r.d[p + (ch < 0 ? c : ch)];
+            }
+          }
+      }),
+      // Kleine Ausschnitte vergrößern, höchstens achtfach, damit Claude einzelne Pixel erkennt
+      k = Math.min(n / Math.max(w, h), 8),
+      out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(w * k));
+    out.height = Math.max(1, Math.round(h * k));
+    const g = out.getContext('2d');
+    g.imageSmoothingEnabled = k < 1;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(im, 0, 0, out.width, out.height);
+    const val = (t) => ({ kleinster: t[0], groesster: t[1], mittel: Math.round(t[2] / (w * h)) });
+    return look(out, {
+      zeigt: name + (ch < 0 ? '' : ', Kanal ' + a.kanal),
+      echte_groesse: r.W + '×' + r.H,
+      werte: Object.fromEntries(stat.map((t, i) => ['RGBA'[i], val(t)])),
+    });
+  }
+  // ---------- Exportkarte ----------
+  offer(a) {
+    const s = this.state,
+      on = a.pakete ? a.pakete.map((n) => pick(s, n)) : (pick(s), s.mats.filter((m) => m.on));
+    if (!on.length) throw new Error('Kein Paket ist im Export an.');
+    const c = { kind: 'plan', state: 'open', ids: [...new Set(on.map((m) => m.id))], note: '' };
+    this.log.items.forEach((x) => {
+      if (x.kind === 'plan' && x.state === 'open') x.state = 'drop';
+    });
+    this.log.add(c);
+    this.setState({ tick: s.tick + 1 });
+    const f = this.files(c);
+    return {
+      ergebnis: 'Die Karte liegt bereit. Es ist noch nichts gestartet: Der Nutzer prüft sie im Chat und startet selbst.',
+      anzahl_dateien: f.go.length,
+      dateien: f.go.slice(0, 30).map((p) => p.target.name + '.' + FMT[p.target.fmt][1]),
+      ...(f.held.length ? { zurueckgehalten: f.held.slice(0, 30), hinweis: 'Diese Ausgaben haben einen Fehler. Der Export lässt sie weg.' } : {}),
+      ...(s.dir ? {} : { zielordner: 'Der Nutzer muss noch einen Ordner wählen.' }),
+    };
+  }
+  files(c) {
+    const go = [],
+      held = [];
+    this.state.mats
+      .filter((m) => c.ids.includes(m.id))
+      .forEach((m) =>
+        m.outs.forEach((o) =>
+          checks(o, this.current(m, o), this.find(m)).some((x) => x[0] === 2)
+            ? held.push(m.name + '_' + o.name)
+            : go.push(...this.parts(m, o, this.state.dir)),
+        ),
+      );
+    return { go, held };
+  }
+  async startPlan(c) {
+    if (c.state !== 'open' || this.busy || this.loading) return;
+    c.state = 'run';
+    const all = await this.write(
+      this.state.mats.filter((m) => c.ids.includes(m.id)),
+      c.exists,
+    );
+    c.state = all ? 'done' : all === false ? 'part' : 'open';
+    c.note = this.state.msg;
+    if (c.state === 'open') c.seen = null; // abgebrochen, die Karte bleibt
+    this.setState({ tick: this.state.tick + 1 });
+  }
+  planCard(c) {
+    const s = this.state,
+      open = c.state === 'open',
+      f = open ? this.files(c) : { go: [], held: [] },
+      n = s.mats.filter((m) => c.ids.includes(m.id)).length,
+      names = f.go.map((p) => p.target.name + '.' + FMT[p.target.fmt][1]);
+    if (open && s.dir) {
+      const seen = JSON.stringify(f.go.map((p) => p.target));
+      if (c.seen !== seen) {
+        c.seen = seen;
+        c.exists = 0;
+        c.stop = '';
+        kern
+          .check(
+            f.go.map((p) => p.target),
+            this.sources,
+          )
+          .then((p) => {
+            if (c.seen !== seen) return;
+            c.exists = p.exists;
+            c.stop = this.clash(p);
+            this.setState({ tick: this.state.tick + 1 });
+          })
+          .catch(() => {});
+      }
+    }
+    const stop = !names.length ? 'Hier gibt es nichts zu exportieren.' : c.stop || '';
+    return {
+      open,
+      run: c.state === 'run',
+      over: !open && c.state !== 'run',
+      ic: c.state === 'done' ? '#3cc28e' : c.state === 'part' ? '#e0a845' : open || c.state === 'run' ? '#e9e9e9' : '#a0a0a0',
+      head: 'Export' + (n ? ', ' + packs(n) : ''),
+      names: names.slice(0, 6).join('\n') + (names.length > 6 ? '\nund ' + (names.length - 6) + ' weitere' : ''),
+      dir: s.dir ? s.dir.split(/[\\/]/).filter(Boolean).pop() || s.dir : 'Ordner wählen',
+      dirI: 'Zielordner|' + (s.dir || 'Hier legt Condense die Dateien ab.') + '|Klick wählt einen anderen Ordner.',
+      warn:
+        stop ||
+        (f.held.length
+          ? 'Zurückgehalten: ' + f.held.slice(0, 4).join(', ') + (f.held.length > 4 ? ' und ' + (f.held.length - 4) + ' weitere' : '') + '. '
+          : '') + (c.exists ? (c.exists === 1 ? '1 vorhandene Datei wird ersetzt.' : c.exists + ' vorhandene Dateien werden ersetzt.') : ''),
+      off: !!stop,
+      note: c.state === 'drop' ? 'Verworfen.' : c.note,
+      nc: c.state === 'part' ? '#e0a845' : '#b4b4b4',
+      folder: () => !this.busy && this.folder(),
+      go: () => this.startPlan(c),
+      no: () => {
+        c.state = 'drop';
+        this.setState({ tick: s.tick + 1 });
+      },
+    };
+  }
+  talk() {
+    // Verlauf für die Oberfläche
+    const s = this.state,
+      kept = new Set([s.mats, ...this.hist.map((h) => h.mats)]),
+      gone = new Set(this.redo.map((h) => h.mats));
+    return this.log.items.map((x) => {
+      if (x.kind === 'change') {
+        if (kept.has(x.after)) x.undone = false;
+        else if (gone.has(x.after)) x.undone = true;
+      }
+      const top = this.hist[this.hist.length - 1];
+      return {
+        me: x.kind === 'me',
+        cl: x.kind === 'claude',
+        bad: x.kind === 'problem',
+        t: x.kind === 'claude' || x.kind === 'problem' ? plain(x.t) : x.t,
+        ch: x.kind === 'change',
+        cc: x.undone ? '#a0a0a0' : '#e9e9e9',
+        ci: x.undone ? '#a0a0a0' : '#3cc28e',
+        // Nur die jüngste Änderung geht hier zurück. Sonst ginge eigene Arbeit mit
+        can: !x.undone && x.after === s.mats && !!top && top.mats === x.before && !s.task && !this.busy,
+        undone: !!x.undone,
+        back: () => this.step(this.hist, this.redo, 'z'),
+        plans: x.kind === 'plan' ? [this.planCard(x)] : [],
+      };
+    });
+  }
+  chatVals() {
+    const s = this.state,
+      ready = s.cl === 'ready',
+      run = s.task === 'ask',
+      code =
+        s.got === -1
+          ? 'Der Windows-Paketmanager winget ließ sich nicht starten oder wurde abgebrochen.'
+          : 'Die Installation ist nicht fertig geworden (winget-Code 0x' + (s.got >>> 0).toString(16).toUpperCase() + ').',
+      T = {
+        install: ['Claude Code wird im schwarzen Fenster installiert. Bestätige dort die Nachfrage mit J oder Y.'],
+        login: ['Melde dich jetzt im Browser mit deinem Claude-Konto an. Danach geht es hier von selbst weiter.'],
+        check: ['Claude Code wird gesucht.'],
+        missing: [
+          'Für den Chat braucht Condense einmalig Claude Code von Anthropic auf diesem PC.',
+          'Es läuft unsichtbar im Hintergrund, mit deinem Claude-Konto. Der kostenlose Zugang reicht dafür nicht.',
+        ],
+        signedout: ['Noch ein Schritt: Melde dich mit deinem Claude-Konto an.', 'Der Browser öffnet sich. Condense sieht dein Passwort nicht.'],
+      }[run ? '' : s.task || (ready ? '' : s.cl || 'check')] || [''];
+    return {
+      talk: this.talk(),
+      ready,
+      setup: !ready && !run,
+      set0: T[0],
+      set1: T[1] || '',
+      setE: s.got && !s.task ? code + ' Es geht auch von Hand mit der Anleitung von Anthropic. Klick danach auf „Erneut prüfen“.' : '',
+      bInst: !s.task && s.cl === 'missing',
+      bLog: !s.task && s.cl === 'signedout',
+      bStop: s.task === 'install' || s.task === 'login',
+      bAgain: !s.task && !!s.cl && !ready,
+      install: () => this.setup('install'),
+      login: () => this.setup('login'),
+      again: () => this.setup('check'),
+      guide: () => kern.claudeGuide().catch((e) => this.say(String(e), true)),
+      halt: () => kern.claudeStop(),
+      blank: ready && !this.log.items.length,
+      does: run ? this.log.does : '',
+      canNew: ready && !s.task && this.log.items.length > 0,
+      newChat: () => this.newChat(),
+      asks: ['Gibt es Fehler?', 'Alle Normal Maps auf DirectX', 'Alles auf 2K'].map((t) => ({ t, go: () => this.ask(t) })),
+      sayV: s.say_,
+      sayP: run ? 'Claude arbeitet' : 'Was soll Claude tun?',
+      sayC: (e) => this.setState({ say_: e.target.value }),
+      sayK: (e) => {
+        if (e.key === 'Enter' && !e.isComposing) this.ask(this.state.say_);
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          this.el.root.focus({ preventScroll: true });
+        }
+      },
+      sayGo: () => (run ? kern.claudeStop() : this.ask(this.state.say_)),
+      sayB: 'rb' + (run || s.say_.trim() ? ' on' : ''),
+      sayI: run ? 'Anhalten|Claude hört sofort auf. Was schon geändert ist, bleibt.' : 'Senden (Enter)|Schickt die Nachricht an Claude.',
+      sayS: run ? IC.halt : IC.send,
+      scr: (e) => {
+        const t = e.currentTarget;
+        this.stick = t.scrollTop + t.clientHeight >= t.scrollHeight - 8;
+      },
+    };
   }
   // ---------- Dateien ----------
   async pick() {
@@ -895,7 +1270,7 @@ class App {
         mats.push({ id: 'm' + ids.n++, src, name, tex: g.tex, preset: p, outs: outputs(g.tex, p), on: true });
         first = first || mats[mats.length - 1].id;
       } else {
-        mats[i] = this.join(mats[i], g.tex);
+        mats[i] = joinTex(mats[i], g.tex);
         first = first || mats[i].id;
       }
     });
@@ -920,19 +1295,6 @@ class App {
     });
     this.trim();
   }
-  join(m, add) {
-    // Neue Texturen füllen nur leere Kanäle. Einstellungen bleiben
-    const tex = m.tex.concat(add),
-      fresh = outputs(tex, m.preset || 'gltf');
-    return {
-      ...m,
-      tex,
-      outs: m.outs.map((o) => {
-        const n = fresh.find((q) => q.name === o.name);
-        return { ...o, slots: o.slots.map((y, c) => (y.tex || !n ? y : n.slots[c])) };
-      }),
-    };
-  }
   async folder() {
     const d = await kern.pickFolder(this.state.dir);
     if (d) {
@@ -941,52 +1303,58 @@ class App {
     }
     return d;
   }
-  async exp() {
+  exp() {
     const s = this.state;
     if (this.busy || this.loading) return;
     if (this.m().leer) return this.say('Öffne zuerst Texturen.', true);
     if (!s.xp) return this.setState({ xp: true, fin: {}, side: '' });
-    const jobs = [];
-    s.mats.forEach((m) => m.on && m.outs.forEach((o) => jobs.push([m, o])));
-    if (!jobs.length) return this.say('Schalte mindestens ein Paket ein.', true);
-    const id = (this.busy = {});
+    if (!s.mats.some((m) => m.on)) return this.say('Schalte mindestens ein Paket ein.', true);
+    return this.write(s.mats.filter((m) => m.on));
+  }
+  parts(m, o, dir) {
+    // Dateien einer Ausgabe. Eine Normal Map für beide Richtungen sind zwei
+    const two = o.type === 'normal' && o.dir === 'both';
+    return (two ? ['gl', 'dx'] : [o.dir]).map((d) => ({
+      dir: d,
+      target: { dir, folder: this.state.tree ? m.name : '', name: m.name + '_' + o.name + (two ? '_' + d.toUpperCase() : ''), fmt: o.fmt },
+    }));
+  }
+  get sources() {
+    return this.state.mats.flatMap((m) => m.tex.map((t) => t.path));
+  }
+  async write(mats, known) {
+    // Schreibt alle Ausgaben dieser Pakete. `known`: so viele Dateien darf der Export ohne Frage ersetzen. Liefert true, wenn alles geschrieben ist
+    const s = this.state,
+      jobs = mats.flatMap((m) => m.outs.map((o) => [m, o])),
+      id = (this.busy = {}),
+      skip = [],
+      fail = [],
+      loaded = this.sources;
     let n = 0,
       size = 0;
-    const skip = [],
-      fail = [],
-      loaded = s.mats.flatMap((m) => m.tex.map((t) => t.path));
     try {
       const dir = s.dir || (await this.folder());
       if (!dir) return this.say('Export abgebrochen.');
-      const parts = (m, o) => {
-        const two = o.type === 'normal' && o.dir === 'both';
-        return (two ? ['gl', 'dx'] : [o.dir]).map((d) => ({
-          dir: d,
-          target: { dir, folder: s.tree ? m.name : '', name: m.name + '_' + o.name + (two ? '_' + d.toUpperCase() : ''), fmt: o.fmt },
-        }));
-      };
       const plan = await kern.check(
-        jobs.flatMap(([m, o]) => parts(m, o).map((p) => p.target)),
+        jobs.flatMap(([m, o]) => this.parts(m, o, dir).map((p) => p.target)),
         loaded,
       );
-      if (plan.double.length) return this.say('Zwei Ausgaben heißen gleich: ' + plan.double.join(', ') + '. Ändere einen Namen.', true);
-      if (plan.source.length)
-        return this.say('Im Zielordner liegt eine Quelle mit gleichem Namen: ' + plan.source.join(', ') + '. Wähle einen anderen Ordner.', true);
-      if (plan.exists && !(await kern.askReplace(plan.exists))) return this.say('Export abgebrochen.');
+      const stop = this.clash(plan);
+      if (stop) return this.say(stop, true);
+      if (plan.exists > (known || 0) && !(await kern.askReplace(plan.exists))) return this.say('Export abgebrochen.');
       if (this.busy !== id) return;
       this.setState({ busy: true, prog: 0, fin: {} });
       for (let i = 0; i < jobs.length; i++) {
         const [m, o] = jobs[i],
           name = m.name + '_' + o.name,
-          h = this.last[o.id],
-          known = h && h.k === this.key(m, o) ? h : null;
+          h = this.current(m, o);
         this.setState({ msg: name, bad: false, prog: i / jobs.length });
         let ok = 1;
-        if (checks(o, known && !known.fail ? known : null, this.find(m)).some((c) => c[0] === 2)) {
+        if (checks(o, h && !h.fail ? h : null, this.find(m)).some((c) => c[0] === 2)) {
           skip.push(name);
           ok = 2;
         } else
-          for (const p of parts(m, o)) {
+          for (const p of this.parts(m, o, dir)) {
             try {
               const r = await kern.write(this.job(m, o, p.dir), p.target, loaded);
               if (r.held) {
@@ -1015,14 +1383,26 @@ class App {
           (no.length ? ' Zurückgehalten: ' + no.join(', ') + '.' : '') +
           (fail.length ? ' Fehler: ' + fail.join(' ') : ''),
       });
+      return !no.length && !fail.length;
     } catch (e) {
       this.say(String(e), true);
     } finally {
       if (this.busy === id) {
         this.busy = null;
         this.setState({ busy: false, prog: 0 });
+        this.work();
       }
     }
+  }
+  clash(plan) {
+    if (plan.double.length) return 'Zwei Ausgaben heißen gleich: ' + plan.double.join(', ') + '. Ändere einen Namen.';
+    if (plan.source.length) return 'Im Zielordner liegt eine Quelle mit gleichem Namen: ' + plan.source.join(', ') + '. Wähle einen anderen Ordner.';
+    return '';
+  }
+  current(m, o) {
+    // Ergebnis, das zu den jetzigen Einstellungen gehört
+    const h = this.last[o.id];
+    return h && h.k === this.key(m, o) ? h : null;
   }
   table(cls, st) {
     // Export-Tabelle: eine Zeile je Paket, eine Spalte je Ausgabe
@@ -1208,6 +1588,16 @@ class App {
       (x) => this.setState({ file: x }),
       (paths) => this.load(paths),
     );
+    kern
+      .onClaude(
+        (e) => this.heard(e),
+        (e) => this.done(e),
+        (e) => this.tool(e),
+      )
+      .catch(() => {});
+    window.addEventListener('pointerdown', () => (this.held = true), true);
+    window.addEventListener('pointermove', (e) => (this.held = this.held && e.buttons > 0), true); // außerhalb losgelassen
+    ['pointerup', 'pointercancel', 'blur'].forEach((k) => window.addEventListener(k, () => (this.held = false), true));
     window.addEventListener('contextmenu', (e) => {
       if (e.target.type !== 'text') e.preventDefault();
     });
@@ -1241,6 +1631,8 @@ class App {
       this.el.root.querySelectorAll('button[data-info],input[data-info],select[data-info]').forEach((b) => {
         if (b.tagName !== 'BUTTON' || !b.textContent.trim()) b.setAttribute('aria-label', b.dataset.info.split('|')[0]);
       });
+    const T = this.el.talk;
+    if (T && this.stick !== false) T.scrollTop = T.scrollHeight;
     this.cables();
     this.paint();
   }
@@ -1454,13 +1846,25 @@ class App {
     const m = this.m(),
       B = this.B;
     if (!B || !this.el.mini || !this.el.mini.clientWidth) return;
-    const f = this.find(m),
-      g = Object.fromEntries(m.outs.map((o) => [o.id, this.full(o)]));
+    const g = Object.fromEntries(m.outs.map((o) => [o.id, this.full(o)]));
     const wait = B.k.length && m.outs.some((o) => !g[o.id] && !(this.last[o.id] || {}).fail && o.slots.some((y) => y.tex));
     [this.el.ball, this.el.mini].forEach((c) => {
       c.style.opacity = wait ? 0.3 : 1;
     });
     if (wait) return;
+    const dir = this.dress(B, m, g),
+      s = this.state,
+      cur = this.full(this.o()),
+      show = s.show && cur ? 1 : 0;
+    if (show) B.load(3, cur.k + s.orig, cur.w, cur.h, s.orig ? cur.d : cur.out);
+    else B.k[3] = '';
+    B.draw(this.el.mini, { shape: 0, show: 0, y: 0.5, p: 0.25, z: 1.12, l: -34, t: 1, dir }, 12000);
+    if (s.view < 3)
+      B.draw(this.el.ball, { shape: s.view, show, y: this.v3.y, p: this.v3.p, z: this.v3.z, l: s.light, t: s.tile, dir }, this.turn ? 60000 : 640000);
+  }
+  dress(B, m, g) {
+    // Legt die Ausgaben g eines Pakets auf die Form. Liefert die Richtung des Grünkanals
+    const f = this.find(m);
     const co = m.outs.find((o) => o.type === 'color' && g[o.id]),
       no = m.outs.find((o) => o.type === 'normal' && g[o.id]),
       one = (i, k, v) => B.load(i, k, 1, 1, new Uint8Array(v));
@@ -1502,15 +1906,7 @@ class App {
         }),
       );
     }
-    const s = this.state,
-      dir = no && JSON.parse(g[no.id].k)[5] === 'dx' ? -1 : 1,
-      cur = this.full(this.o()),
-      show = s.show && cur ? 1 : 0;
-    if (show) B.load(3, cur.k + s.orig, cur.w, cur.h, s.orig ? cur.d : cur.out);
-    else B.k[3] = '';
-    B.draw(this.el.mini, { shape: 0, show: 0, y: 0.5, p: 0.25, z: 1.12, l: -34, t: 1, dir }, 12000);
-    if (s.view < 3)
-      B.draw(this.el.ball, { shape: s.view, show, y: this.v3.y, p: this.v3.p, z: this.v3.z, l: s.light, t: s.tile, dir }, this.turn ? 60000 : 640000);
+    return no && JSON.parse(g[no.id].k)[5] === 'dx' ? -1 : 1;
   }
   // ---------- Maus ----------
   follow(f, u) {
@@ -1720,6 +2116,10 @@ class App {
     }
     if (/^[1-6]$/.test(k)) return this.setState({ mode: +k, view: 3 });
     if (k === 'f') return this.fit();
+    if (k === 'c') {
+      no();
+      return this.openChat();
+    }
     if (k === '0') {
       this.v2 = { z: 1, x: 0, y: 0 };
       return this.setState({ view: 3 });
@@ -1904,6 +2304,7 @@ class App {
       },
       click: (e) => {
         if (this.state.dd && !(e.target.closest && e.target.closest('[data-dd]'))) this.setState({ dd: '' });
+        if (e.target.closest && e.target.closest('.talk') && String(getSelection())) return; // markierter Text bleibt zum Kopieren
         if (e.detail > 0 && !/INPUT/.test(e.target.tagName) && !this.state.dd) this.el.root.focus({ preventScroll: true });
       },
       isFile: s.file,
@@ -1926,20 +2327,8 @@ class App {
       })),
       chat: s.chat,
       chatC: cls(s.chat),
-      goChat: () => this.setState({ chat: !s.chat, r2: 0.6, lay: !s.chat && s.lay === 1 ? 0 : s.lay }),
-      asks: ['Alle Normals auf DirectX', 'Alles auf 256', 'Gibt es Fehler?'].map((t) => ({ t, go: () => this.ask(t) })),
-      talk: s.talk.map((t) => ({
-        t: t.t,
-        st: t.me
-          ? 'align-self:flex-end;max-width:85%;background:#4a4a4a;border-radius:6px;padding:5px 9px'
-          : 'align-self:flex-start;max-width:90%;padding:3px 0',
-      })),
-      sayV: s.say_,
-      sayC: (e) => this.setState({ say_: e.target.value }),
-      sayK: (e) => {
-        if (e.key === 'Enter') this.ask(this.state.say_);
-      },
-      sayGo: () => this.ask(s.say_),
+      goChat: () => this.openChat(),
+      ...(s.chat ? this.chatVals() : { talk: [], asks: [] }),
       help: () => this.setState({ side: s.side === 'hilfe' ? '' : 'hilfe' }),
       helpC: cls(s.side === 'hilfe'),
       leer: !!m.leer,
@@ -2423,6 +2812,7 @@ class App {
         ['Speichern unter', 'Umschalt + Strg + S'],
         ['Paket wechseln', 'Pfeil auf, ab'],
         ['Export', 'Strg + E'],
+        ['Claude', 'C'],
       ].map((k) => ({ a: k[0], b: k[1] })),
     };
   }

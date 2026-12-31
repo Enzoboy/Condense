@@ -200,6 +200,16 @@ export class Ball {
     }
     return m;
   }
+  /** Bild in fester Größe, ohne Fenster */
+  still(n, q) {
+    const s = (n / q.z / q.t) * (q.shape ? 0.75 : 0.64);
+    return render(
+      [0, 1, 2, 3].map((i) => this.t[i] && this.mip(i, s)),
+      n,
+      n,
+      q,
+    );
+  }
   draw(cv, q, max) {
     const k = window.devicePixelRatio || 1,
       w0 = cv.clientWidth,

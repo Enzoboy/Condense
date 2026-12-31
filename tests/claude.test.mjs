@@ -1,0 +1,112 @@
+// Was Claude lesen und ändern kann, ohne Fenster. Aufruf: node --test tests/claude.test.mjs
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Log, plain } from '../ui/chat.js';
+import { change, details, overview } from '../ui/claude.js';
+import { ids, outputs } from '../ui/model.js';
+
+const T = (name, kind, x) => ({ id: 't' + ids.n++, name, kind, dir: 'gl', w: 4096, h: 4096, bits: 8, alpha: false, path: 'C:\\geheim\\' + name, stamp: '1', ...x });
+const mat = (name, kinds) => { const tex = kinds.map((k) => T(name + '_' + k + '.png', k)); return { id: 'm' + ids.n++, name, src: '', tex, preset: 'gltf', on: true, outs: outputs(tex, 'gltf') }; };
+const state = () => { const mats = [mat('Mauer', ['color', 'normal', 'rough', 'metal', 'ao']), mat('Kiste', ['color', 'normal', 'gloss', 'metal'])]; return { mats, cur: 0, out: mats[0].outs[2].id }; };
+const R = () => ({ W: 4096, H: 4096, size: 1e6, p99: 0, max: 0, mean: 0 });
+const out = (s, m, n) => s.mats.find((x) => x.name === m).outs.find((o) => o.name === n);
+const go = (s, ...schritte) => ({ ...s, ...change(s, schritte) });
+const no = (s, a, re) => { const was = s.mats; assert.throws(() => change(s, [a]), re); assert.equal(s.mats, was); };
+
+test('lesen: Übersicht und Einzelheiten ohne Ordner des Nutzers', () => {
+  const s = state(), o = overview(s, R), d = details(s, 'kiste', R);
+  assert.equal(o.offenes_paket, 'Mauer');
+  assert.equal(o.gewaehlte_ausgabe, 'ORM');
+  assert.match(o.pakete[0].ausgaben[1], /^Normal: PNG, opengl, 4096×4096, 977 kB$/);
+  assert.deepEqual(d.ausgaben[2].kanaele.G, { textur: 'Kiste_gloss.png', quellkanal: 'R', umgekehrt: true });
+  assert.ok(!JSON.stringify([o, d]).includes('geheim'));
+  assert.throws(() => details(s, 'Weg', R), /gibt es nicht/);
+  const many = { ...s, mats: Array.from({ length: 130 }, (_, i) => mat('P' + i, ['color'])) };
+  assert.equal(overview(many, R).weiter_ab, 60);
+  assert.equal(overview(many, R, 120).pakete.length, 10);
+});
+test('eine Änderung für alle Pakete', () => {
+  let s = go(state(), { aktion: 'ausgabe', pakete: ['alle'], typ: 'normal', richtung: 'directx' }, { aktion: 'ausgabe', pakete: ['alle'], typ: 'alle', groesse: 2048 });
+  for (const m of s.mats) { assert.equal(m.outs[1].dir, 'dx'); assert.ok(m.outs.every((o) => o.max === 2048)); assert.equal(m.outs[0].dir, 'gl'); }
+  assert.equal(s.text, 'Normal: DirectX (2 Pakete)\nAlle Ausgaben: 2K (2 Pakete)');
+  assert.equal(go(s, { aktion: 'ausgabe', pakete: ['alle'], typ: 'normal', richtung: 'directx' }).mats, s.mats);
+  assert.equal(go(s, { aktion: 'vorlage', pakete: ['alle'], vorlage: 'gltf' }).mats === s.mats, false); // Richtung kommt aus der Vorlage
+});
+test('ganz oder gar nicht', () => {
+  const s = state(), was = s.mats;
+  assert.throws(() => change(s, [{ aktion: 'im_export', pakete: ['Mauer'], an: false }, { aktion: 'kanal', pakete: ['Mauer'], ausgabe: 'ORM', kanal: 'X', wert: 1 }]), /Schritt 2.*nichts geändert/);
+  assert.equal(s.mats, was);
+  assert.ok(was[0].on);
+});
+test('Qualität: Normal Maps bleiben ohne ausdrücklichen Wunsch verlustfrei', () => {
+  const s = state(), n = { aktion: 'ausgabe', pakete: ['alle'], ausgabe: 'Normal' };
+  no(s, { ...n, format: 'jpg' }, /bleiben verlustfrei/);
+  no(s, { ...n, format: 'png', verlustfrei: false }, /immer verlustfrei/);
+  no(s, { ...n, format: 'jpg', verlustfrei: true }, /nie verlustfrei/);
+  no(s, { ...n, qualitaet: 50 }, /mit Verlust/);
+  let q = go(s, { ...n, format: 'webp' });
+  assert.ok(out(q, 'Mauer', 'Normal').less);
+  q = go(s, { ...n, verlustfrei: false, qualitaet: 95 });
+  assert.deepEqual([out(q, 'Mauer', 'Normal').fmt, out(q, 'Mauer', 'Normal').less, out(q, 'Mauer', 'Normal').q], ['jpg', false, 95]);
+  q = go(q, { ...n, verlustfrei: true });
+  assert.deepEqual([out(q, 'Mauer', 'Normal').fmt, out(q, 'Mauer', 'Normal').less], ['png', true]);
+  no(s, { ...n, ausgabe: 'BaseColor', richtung: 'directx' }, /nur für Normal/);
+  no(s, { ...n, groesse: 1000 }, /Zweierpotenz/);
+  // Alpha und JPG
+  q = go(s, { aktion: 'kanal', pakete: ['Mauer'], ausgabe: 'ORM', kanal: 'A', bedeutung: 'smooth' });
+  no(q, { aktion: 'ausgabe', pakete: ['Mauer'], ausgabe: 'ORM', format: 'jpg' }, /keinen Kanal A/);
+  assert.equal(out(go(q, { aktion: 'ausgabe', pakete: ['Mauer'], ausgabe: 'ORM', verlustfrei: false }), 'Mauer', 'ORM').fmt, 'webp');
+});
+test('Kanäle belegen', () => {
+  let s = go(state(), { aktion: 'ausgabe_neu', pakete: ['alle'], name: 'MRA' }, ...['metal', 'rough', 'ao'].map((bedeutung, i) => ({ aktion: 'kanal', pakete: ['alle'], ausgabe: 'MRA', kanal: 'RGB'[i], bedeutung })));
+  const o = out(s, 'Kiste', 'MRA');
+  assert.equal(o.slots[1].inv, true); // aus Glossiness
+  assert.deepEqual([o.slots[2].tex, o.slots[2].val], [null, 255]);
+  assert.match(s.notes.join(), /„Kiste“ hat keine passende Textur für ao/);
+  assert.equal(s.mats[0].preset, '');
+  const k = { aktion: 'kanal', pakete: ['Mauer'], ausgabe: 'ORM', kanal: 'R' };
+  assert.equal(out(go(s, { ...k, textur: 'mauer_METAL.png', quellkanal: 'G', umkehren: true }), 'Mauer', 'ORM').slots[0].ch, 1);
+  no(s, { ...k, wert: 3, bedeutung: 'ao' }, /nur eins/);
+  no(s, { ...k, wert: 300 }, /0 bis 255/);
+  no(s, k, /fehlt bedeutung/);
+  no(s, { ...k, kanal: 'RGB', bedeutung: 'color' }, /gepackt/);
+  no(s, { ...k, ausgabe: 'BaseColor', wert: 3 }, /RGB und A/);
+  no(s, { ...k, ausgabe: 'Weg', wert: 3 }, /Keines/);
+  no(s, { aktion: 'ausgabe_neu', pakete: ['Mauer'], name: 'orm' }, /zwei Ausgaben/);
+  assert.equal(out(go(s, { ...k, leeren: true }), 'Mauer', 'ORM').slots[0].used, undefined);
+});
+test('Texturen und Pakete', () => {
+  let s = go(state(), { aktion: 'textur', pakete: ['Mauer'], textur: 'Mauer_normal.png', richtung: 'directx' });
+  assert.equal(s.mats[0].tex[1].dir, 'dx');
+  no(s, { aktion: 'textur', pakete: ['alle'], textur: 'Mauer_normal.png', richtung: 'directx' }, /genau ein Paket/);
+  s = go(s, { aktion: 'textur_verschieben', pakete: ['Mauer'], textur: 'Mauer_ao.png', nach: 'Kiste' });
+  assert.equal(s.mats[0].tex.length, 4);
+  assert.equal(out(s, 'Kiste', 'ORM').slots[0].tex, s.mats[1].tex.at(-1).id);
+  assert.equal(out(s, 'Mauer', 'ORM').slots[0].tex, null);
+  s = go(s, { aktion: 'ausgabe_entfernen', pakete: ['alle'], ausgabe: 'BaseColor' }, { aktion: 'ausgabe_entfernen', pakete: ['alle'], ausgabe: 'Normal' });
+  no(s, { aktion: 'ausgabe_entfernen', pakete: ['Mauer'], ausgabe: 'ORM' }, /mindestens eine/);
+  no(s, { aktion: 'im_export', pakete: ['Weg'], an: true }, /gibt es nicht/);
+  no(s, { aktion: 'weg', pakete: ['alle'] }, /gibt es nicht/);
+  no(s, { aktion: 'im_export', an: true }, /„pakete“ fehlt/);
+});
+test('Verlauf aus der Ausgabe von Claude Code', () => {
+  const l = new Log(), say = (x) => l.line(JSON.stringify(x)), ev = (event) => say({ type: 'stream_event', event });
+  l.ask('Hallo');
+  say({ type: 'system', session_id: 'abc-1' });
+  ev({ type: 'message_start' });
+  ev({ type: 'content_block_start', content_block: { type: 'text' } });
+  ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Ich ' } });
+  ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'lese.' } });
+  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Ich lese.' }] } });
+  ev({ type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__condense__pakete_lesen' } });
+  assert.equal(l.does, 'Liest die Pakete');
+  l.line('kein json'); l.line('null'); l.line('');
+  assert.deepEqual(l.items.map((x) => x.t), ['Hallo', 'Ich lese.']);
+  say({ type: 'result', is_error: false });
+  assert.ok(l.ended && l.session === 'abc-1');
+  say({ type: 'result', is_error: true, result: 'Not logged in · Please run /login' });
+  assert.ok(l.signedOut && l.items.length === 2);
+  l.ask('x'); say({ type: 'result', is_error: true, errors: ['No conversation found with session ID: 1'] });
+  assert.equal(l.session, '');
+  assert.equal(plain('## Titel\n- **eins** `zwei`\n  * drei\n'), 'Titel\n• eins zwei\n  • drei');
+});

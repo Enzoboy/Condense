@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cache;
+mod chat;
+mod mcp;
 mod project;
 
 use cache::Cache;
@@ -404,6 +406,9 @@ fn on_window(window: &Window, event: &WindowEvent) {
             if let Some(b) = app.try_state::<project::Backup>() {
                 b.end();
             }
+            if let Some(c) = app.try_state::<chat::Chat>() {
+                c.stop();
+            }
         }
         _ => {}
     }
@@ -502,6 +507,37 @@ async fn pick_save(window: WebviewWindow, name: String, start: Option<PathBuf>) 
     .await
 }
 
+#[tauri::command]
+async fn claude_state(app: AppHandle) -> Result<chat::State, String> {
+    heavy(move || Ok(app.state::<chat::Chat>().state())).await
+}
+
+#[tauri::command]
+async fn claude_setup(app: AppHandle, install: bool) -> Result<Option<i32>, String> {
+    heavy(move || app.state::<chat::Chat>().setup(install)).await
+}
+
+#[tauri::command]
+async fn claude_send(app: AppHandle, text: String, session: String, run: u64) -> Result<(), String> {
+    heavy(move || chat::Chat::send(&app, text, session, run)).await
+}
+
+#[tauri::command]
+fn claude_stop(chat: State<'_, chat::Chat>) {
+    chat.stop();
+}
+
+/// Antwort der Oberfläche auf `claude-tool`
+#[tauri::command]
+fn claude_result(chat: State<'_, chat::Chat>, id: u64, result: serde_json::Value) {
+    chat.answer(id, result);
+}
+
+#[tauri::command]
+fn claude_guide() -> Result<(), String> {
+    chat::guide()
+}
+
 /// Auf kleinen Bildschirmen passt die Startgröße nicht, dann füllt das Fenster den Bildschirm
 fn fit(app: &AppHandle) -> tauri::Result<()> {
     let Some(w) = app.get_webview_window("main") else { return Ok(()) };
@@ -515,14 +551,19 @@ fn fit(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Claude Code startet Condense so ein zweites Mal, ohne Fenster
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
+        return mcp::serve();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
         .manage(Session::default())
         .on_window_event(on_window)
-        .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace, ask_save, report, quit, save_project, open_project, backup, begin, pick_save])
+        .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace, ask_save, report, quit, save_project, open_project, backup, begin, pick_save, claude_state, claude_setup, claude_send, claude_stop, claude_result, claude_guide])
         .setup(|app| {
             app.manage(project::Backup::new(&app.path().app_local_data_dir()?.join("sicherung")));
+            app.manage(chat::Chat::new(app.path().app_local_data_dir()?.join("claude")));
             fit(app.handle())?;
             Ok(())
         })

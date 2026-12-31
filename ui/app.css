@@ -560,3 +560,83 @@ a:hover {
   color: #a0a0a0;
   font-size: 14px;
 }
+.cd .talk {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.cd .talk > div {
+  flex: none;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cd .talk .me {
+  align-self: flex-end;
+  max-width: 82%;
+  background: #3a3a3a;
+  border-radius: 11px;
+  padding: 6px 11px;
+}
+.cd .talk .did {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: #2e2e2e;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.cd .talk .did button {
+  color: #a0a0a0;
+}
+.cd .talk .plan {
+  display: grid;
+  gap: 8px;
+  background: #2e2e2e;
+  border-radius: 6px;
+  padding: 10px 11px;
+}
+.cd .talk button {
+  user-select: none;
+}
+.cd button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.cd .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3cc28e;
+  animation: puls 1.2s ease-in-out infinite alternate;
+}
+@keyframes puls {
+  to {
+    opacity: 0.35;
+  }
+}
+.cd .say {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  border-radius: 16px;
+  border: 1px solid #4a4a4a;
+  background: #2e2e2e;
+  padding: 0 3px 0 9px;
+}
+.cd .say:focus-within {
+  border-color: #939393;
+}
+.cd .say input[type='text'] {
+  flex: 1;
+  text-align: left;
+  font-size: 12px;
+  border-color: transparent;
+}

@@ -34,6 +34,19 @@ export const kern = {
   quit: () => call('quit'),
   onSaveAndQuit: (f) => window.__TAURI__.event.listen('save-and-quit', f),
 
+  claudeState: () => call('claude_state'),
+  claudeSetup: (install) => call('claude_setup', { install }),
+  claudeSend: (text, session, run) => call('claude_send', { text, session, run }),
+  claudeStop: () => call('claude_stop'),
+  claudeResult: (id, result) => call('claude_result', { id, result }),
+  claudeGuide: () => call('claude_guide'),
+  onClaude: (line, end, tool) =>
+    Promise.all([
+      window.__TAURI__.event.listen('claude-line', (e) => line(e.payload)),
+      window.__TAURI__.event.listen('claude-end', (e) => end(e.payload)),
+      window.__TAURI__.event.listen('claude-tool', (e) => tool(e.payload)),
+    ]),
+
   async open(path) {
     const { head: t, take } = frame(await call('open', { path }));
     return { ...t, path, pv: { w: t.pw, h: t.ph, d: take(Uint8Array, t.pw * t.ph * 4) } };

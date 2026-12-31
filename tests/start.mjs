@@ -5,6 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { api, apiEnv } from './api.mjs';
 
 const [exe, work] = process.argv.slice(2).map((p) => path.resolve(p)), N = 256, src = path.join(work, 'quellen', 'Wand'), out = path.join(work, 'export');
 fs.rmSync(work, { recursive: true, force: true });
@@ -27,10 +28,10 @@ tga('Wand_BaseColor.tga', (x, y) => [180, (x + y) >> 1, 60]);
 const read = (file) => { const b = fs.readFileSync(path.join(out, 'Wand', file)), n = b[16] / 8; return (x, y) => { const i = 18 + b[0] + (y * N + x) * n; return [b[i + 2], b[i + 1], b[i]]; }; };
 const same = (what, get, want) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const a = get(x, y), b = want(x, y); if (a.some((v, i) => v !== b[i])) throw new Error(`${what}: ${x},${y} ist ${a}, erwartet ${b}`); } console.log('ok  ' + what); };
 
-let app;
+let app, env = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
 async function start(...args) {
-  app = spawn(exe, args);
+  app = spawn(exe, args, { env });
   app.on('exit', (c) => console.log('Programm beendet: ' + c));
   let browser, page;
   for (let i = 0; !browser; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:9333'); } catch (e) { if (i > 40) throw e; await sleep(500); } }
@@ -79,6 +80,50 @@ try {
   if (await page.evaluate(() => window.condense.dirty)) throw new Error('Projekt gilt sofort als geändert');
   console.log('ok  Projekt ist nach dem Umzug des Ordners gleich');
   await page.screenshot({ path: path.join(work, '4-projekt.png') });
+  // Chat mit dem echten Claude Code und einer falschen Schnittstelle
+  app.kill();
+  await sleep(1500);
+  const claude = await api({
+    Umstellen: [
+      { tool: 'pakete_lesen' },
+      { tool: 'pakete_aendern', args: { schritte: [{ aktion: 'ausgabe', pakete: ['alle'], typ: 'normal', richtung: 'directx', groesse: 128 }] } },
+      { tool: 'vorschau_ansehen', args: { ausgabe: 'Normal' } },
+      { tool: 'export_vorschlagen' },
+      'Fertig. Die Normal Map nutzt jetzt DirectX, größer als 128 ist sie nicht mehr. Äöü ß.',
+    ],
+    Warten: [{ wait: 60000 }],
+  });
+  const bin = path.resolve('node_modules', '.bin'), key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path');
+  env = { ...process.env, [key]: bin + path.delimiter + process.env[key], ...apiEnv(claude.port, path.join(work, 'claude')) };
+  page = await start(path.join(work, 'umgezogen', 'Haus.condense'));
+  await page.waitForFunction(() => /geöffnet/.test(window.condense.state.msg));
+  await page.getByRole('button', { name: 'Claude' }).first().click();
+  await page.waitForFunction(() => window.condense.state.cl, null, { timeout: 60000 });
+  const cl = await page.evaluate(() => window.condense.state.cl);
+  if (cl !== 'ready') throw new Error('Claude Code: ' + cl);
+  const say = async (t) => { await page.getByRole('textbox', { name: 'Nachricht an Claude' }).fill(t); await page.keyboard.press('Enter'); };
+  const quiet = () => page.waitForFunction(() => window.condense.state.task === '', null, { timeout: 60000 });
+  await say('Umstellen, bitte. Äöü');
+  await quiet();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(work, '5-claude.png') });
+  const log = await page.evaluate(() => window.condense.log.items.map((x) => [x.kind, x.t || x.state]));
+  console.log(JSON.stringify(log));
+  if (log.map((x) => x[0]).join() !== 'me,change,plan,claude' || !log[3][1].endsWith('Äöü ß.')) throw new Error('Gespräch ist anders');
+  if (!claude.seen.some((q) => JSON.stringify(q.messages).includes('Umstellen, bitte. Äöü'))) throw new Error('Nachricht kam falsch an');
+  if (!claude.results().some((r) => JSON.stringify(r.content).includes('"image"'))) throw new Error('Kein Bild für Claude');
+  await page.getByRole('button', { name: 'Zurück', exact: true }).click();
+  await page.waitForFunction(() => window.condense.state.mats[0].outs[1].dir === 'both');
+  console.log('ok  Claude liest, ändert, sieht und schlägt den Export vor, Zurück nimmt es zurück');
+  await say('Warten');
+  await sleep(4000);
+  await page.getByRole('button', { name: 'Anhalten' }).click();
+  await quiet();
+  await sleep(500);
+  const left = execFileSync('powershell', ['-NoProfile', '-Command', "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--mcp*' -and $_.Name -match 'claude|condense|node' }).Count"]).toString().trim();
+  if (left && left !== '0') throw new Error(left + ' Prozesse laufen nach dem Anhalten weiter');
+  console.log('ok  Anhalten beendet alle Prozesse');
+  claude.close();
   console.log('Schrift: ' + (await page.evaluate(() => document.fonts.check('12px Bahnschrift'))));
   if (bad.length) throw new Error(bad.join('\n'));
   code = 0;

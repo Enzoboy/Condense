@@ -10,3 +10,11 @@ Packt, verkleinert und konvertiert PBR-Texturen. Für Windows, später auch für
 Bauen: `cargo test --workspace`, dann im Ordner `app`: `npx @tauri-apps/cli@2 build`.
 
 Projekte (`.condense`) sind JSON. Sie merken sich jede Textur relativ zum Projekt und mit vollem Pfad. `ui/projekt.js` beschreibt den Inhalt, `app/src/project.rs` die Pfade und die Sicherung.
+
+## Claude
+
+Das Chatfenster startet das installierte Claude Code (`app/src/chat.rs`), je Nachricht ein Aufruf. Die Anmeldung macht der Nutzer in Claude Code selbst, Condense sieht keine Zugangsdaten. Claude Code hat dort nur vier Werkzeuge (`app/src/tools.json`). Es ruft sie über `condense --mcp` (`app/src/mcp.rs`), das offene Fenster führt sie aus (`ui/claude.js`). Den Export startet nur der Nutzer.
+
+`tests/claude.test.mjs` prüft die Regeln, `tests/api.mjs` ersetzt in der Prüfung die Schnittstelle von Anthropic.
+
+Vor einer Weitergabe von Condense: Regeln von Anthropic prüfen, https://code.claude.com/docs/en/legal-and-compliance.
