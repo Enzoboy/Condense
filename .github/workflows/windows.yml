@@ -65,3 +65,23 @@ jobs:
         with:
           name: pruefung
           path: pruefung/*.png
+
+  # Legt die Dateien in einen unveröffentlichten Release-Entwurf. Nur Mitarbeiter des Repos sehen ihn.
+  ablegen:
+    needs: pruefen
+    if: always() && needs.pruefen.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: ablage
+      - run: |
+          gh release view testversion >/dev/null 2>&1 || gh release create testversion --draft --title "Testversion" --notes "Entwurf aus dem letzten Bau. Nicht veröffentlicht."
+          find ablage -type f -print0 | xargs -0 gh release upload testversion --clobber
