@@ -7,11 +7,11 @@ mod mcp;
 mod project;
 
 use cache::Cache;
-use condense_core::{decode, encode, measure, pack, write, Image, Measure, Raster, Spec};
+use condense_core::{decode, encode, measure, pack, pack_part, write, Image, Measure, Raster, Spec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -114,13 +114,19 @@ async fn open(path: PathBuf, cache: State<'_, Shared>) -> Result<Response, Strin
             bits: im.bits(),
             alpha: im.has_alpha(),
             bytes: st.1,
-            stamp: format!("{:?}", st),
+            stamp: cache::text(&st),
             pw,
             ph,
         };
         Ok(frame(&head, &[&px]))
     })
     .await
+}
+
+/// Stand der Dateien auf der Festplatte, `None` für fehlende. So merkt die Oberfläche Änderungen aus anderen Programmen.
+#[tauri::command]
+async fn stamps(paths: Vec<PathBuf>) -> Result<Vec<Option<String>>, String> {
+    heavy(move || Ok(paths.iter().map(|p| cache::stamp(p).ok().map(|s| cache::text(&s))).collect())).await
 }
 
 fn sources(cache: &Cache, paths: &[PathBuf]) -> Result<Vec<Arc<Image>>, String> {
@@ -175,24 +181,89 @@ struct Rendered {
 }
 
 #[tauri::command]
-async fn render(spec: Spec, paths: Vec<PathBuf>, pixels: bool, cache: State<'_, Shared>) -> Result<Response, String> {
+async fn render(spec: Spec, paths: Vec<PathBuf>, pixels: bool, cache: State<'_, Shared>, shown: State<'_, Arc<Shown>>) -> Result<Response, String> {
     let cache = cache.inner().clone();
+    let shown = shown.inner().clone();
     heavy(move || {
-        let r = make(&spec, &sources(&cache, &paths)?)?;
+        let src = sources(&cache, &paths)?;
+        let r = make(&spec, &src)?;
         let (fw, fh) = (r.raster.w, r.raster.h);
         let same = !spec.lossy();
         let mut head = Rendered { full_w: fw, full_h: fh, w: fw, h: fh, size: r.file.len(), max: r.m.max, mean: r.m.mean, p99: r.m.p99, same, pixels };
         if !pixels {
             return Ok(frame(&head, &[]));
         }
-        let (w, h, a) = measure::shrink(&r.raster.px, fw, fh, VIEW);
+        let (w, h, a) = r.raster.view(VIEW);
         (head.w, head.h) = (w, h);
         if same {
             return Ok(frame(&head, &[&a]));
         }
-        let (_, _, b) = measure::shrink(&r.back.px, fw, fh, VIEW);
+        let (_, _, b) = r.back.view(VIEW);
         let e: Vec<u8> = measure::error_map(spec.kind, spec.writes_alpha(), &r.raster, &r.back, VIEW).iter().flat_map(|v| v.to_le_bytes()).collect();
+        // Der Vergleich fragt gleich nach Ausschnitten in voller Auflösung
+        // `same` ist hier schon zurückgekehrt, es geht also nur um Dateien mit Verlust
+        if fw.max(fh) > VIEW {
+            *shown.0.lock().unwrap() = Some((Shown::key(&spec, &src), Arc::new(r.back)));
+        }
         Ok(frame(&head, &[&a, &b, &e]))
+    })
+    .await
+}
+
+/// Die zuletzt gezeigte Datei mit Verlust, wieder gelesen. Alles andere rechnet `part` direkt aus den Quellen.
+#[derive(Default)]
+struct Shown(Mutex<Option<(Key, Arc<Raster>)>>);
+
+/// Die schwachen Verweise halten die Adressen frei. So kann eine neue Quelle nie wie die alte aussehen.
+struct Key(String, Vec<Weak<Image>>);
+
+impl PartialEq for Key {
+    fn eq(&self, o: &Self) -> bool {
+        self.0 == o.0 && self.1.len() == o.1.len() && self.1.iter().zip(&o.1).all(|(a, b)| a.ptr_eq(b))
+    }
+}
+
+impl Shown {
+    fn key(spec: &Spec, src: &[Arc<Image>]) -> Key {
+        Key(format!("{spec:?}"), src.iter().map(Arc::downgrade).collect())
+    }
+    fn get(&self, spec: &Spec, src: &[Arc<Image>]) -> Result<Arc<Raster>, String> {
+        let key = Self::key(spec, src);
+        let mut l = self.0.lock().unwrap();
+        if let Some((k, r)) = l.as_ref() {
+            if *k == key {
+                return Ok(r.clone());
+            }
+        }
+        *l = None; // zwei große Bilder zugleich wären zu viel
+        let r = Arc::new(make(spec, src)?.back);
+        *l = Some((key, r.clone()));
+        Ok(r)
+    }
+}
+
+/// Ein Ausschnitt in voller Auflösung für die Anzeige, Lage in Pixeln der Ausgabe.
+/// `side`: "before" gepackt ohne Verkleinern, "raw" vor dem Speichern, "out" gespeichert und wieder gelesen.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn part(spec: Spec, paths: Vec<PathBuf>, side: String, x: usize, y: usize, w: usize, h: usize, to: usize, cache: State<'_, Shared>, shown: State<'_, Arc<Shown>>) -> Result<Response, String> {
+    let (cache, shown) = (cache.inner().clone(), shown.inner().clone());
+    heavy(move || {
+        let src = sources(&cache, &paths)?;
+        let refs: Vec<&Image> = src.iter().map(|a| a.as_ref()).collect();
+        let spec = if side == "before" { Spec { max: 0, ..spec } } else { spec };
+        if spec.slots.iter().filter_map(|s| s.src).any(|i| i >= src.len()) {
+            return Err("Eine Quelle fehlt.".into());
+        }
+        let (_, (fw, fh)) = condense_core::pack::size(&spec, &refs);
+        let (x, y) = (x.min(fw - 1), y.min(fh - 1));
+        let area = (x, y, w.clamp(1, fw - x), h.clamp(1, fh - y));
+        // Verlustfrei gespeicherte Werte sind geprüft gleich, dafür genügt die Rechnung
+        let r = if side == "out" && spec.lossy() { shown.get(&spec, &src)?.part(area) } else { pack_part(&spec, &refs, area) };
+        let to = to.clamp(64, 4096);
+        let k = measure::step(r.w, r.h, to);
+        let (w, h, px) = r.view(to);
+        Ok(frame(&serde_json::json!({ "w": w, "h": h, "k": k, "x": area.0, "y": area.1, "fw": area.2, "fh": area.3, "W": fw, "H": fh }), &[&px]))
     })
     .await
 }
@@ -202,9 +273,9 @@ async fn render(spec: Spec, paths: Vec<PathBuf>, pixels: bool, cache: State<'_, 
 async fn before(spec: Spec, paths: Vec<PathBuf>, cache: State<'_, Shared>) -> Result<Response, String> {
     let cache = cache.inner().clone();
     heavy(move || {
-        let r = packed(&Spec { max: 0, ..spec }, &sources(&cache, &paths)?);
-        let (w, h, px) = measure::shrink(&r.px, r.w, r.h, VIEW);
-        Ok(frame(&serde_json::json!({ "w": w, "h": h }), &[&px]))
+        let r = packed(&Spec { max: 0, bits: 8, ..spec }, &sources(&cache, &paths)?);
+        let (w, h, px) = r.view(VIEW);
+        Ok(frame(&serde_json::json!({ "w": w, "h": h, "fullW": r.w, "fullH": r.h }), &[&px]))
     })
     .await
 }
@@ -507,6 +578,33 @@ async fn pick_save(window: WebviewWindow, name: String, start: Option<PathBuf>) 
     .await
 }
 
+fn presets_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("vorlagen.json"))
+}
+
+/// Eigene Vorlagen des Nutzers. Den Inhalt kennt die Oberfläche.
+#[tauri::command]
+async fn load_presets(app: AppHandle) -> Result<serde_json::Value, String> {
+    heavy(move || {
+        let f = presets_file(&app)?;
+        match std::fs::read(&f) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!([])),
+            Err(e) => Err(format!("Vorlagen nicht lesbar: {e}")),
+            Ok(d) => serde_json::from_slice(&d).map_err(|_| {
+                // Beiseite legen, damit das nächste Speichern sie nicht überschreibt
+                let _ = std::fs::rename(&f, f.with_extension("defekt.json"));
+                "Die Datei mit deinen Vorlagen ist beschädigt. Condense hat sie beiseitegelegt.".into()
+            }),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_presets(app: AppHandle, list: serde_json::Value) -> Result<(), String> {
+    heavy(move || write::write(&presets_file(&app)?, &serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?)).await
+}
+
 #[tauri::command]
 async fn claude_state(app: AppHandle) -> Result<chat::State, String> {
     heavy(move || Ok(app.state::<chat::Chat>().state())).await
@@ -558,9 +656,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
+        .manage(Arc::new(Shown::default()))
         .manage(Session::default())
         .on_window_event(on_window)
-        .invoke_handler(tauri::generate_handler![scan, open, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace, ask_save, report, quit, save_project, open_project, backup, begin, pick_save, claude_state, claude_setup, claude_send, claude_stop, claude_result, claude_guide])
+        .invoke_handler(tauri::generate_handler![scan, open, stamps, part, load_presets, save_presets, render, before, check_targets, export_one, pick_files, pick_folder, ask_replace, ask_save, report, quit, save_project, open_project, backup, begin, pick_save, claude_state, claude_setup, claude_send, claude_stop, claude_result, claude_guide])
         .setup(|app| {
             app.manage(project::Backup::new(&app.path().app_local_data_dir()?.join("sicherung")));
             app.manage(chat::Chat::new(app.path().app_local_data_dir()?.join("claude")));
@@ -584,7 +683,7 @@ mod tests {
     }
     fn spec(kind: Kind, fmt: Format, lossless: bool) -> Spec {
         let s = |ch| Slot { src: Some(0), ch, inv: false, val: 0.0 };
-        Spec { kind, slots: [s(0), s(1), s(2), Slot { src: None, ch: 0, inv: false, val: 255.0 }], alpha: false, fmt, lossless, q: 40, max: 0, flip: false }
+        Spec { kind, slots: [s(0), s(1), s(2), Slot { src: None, ch: 0, inv: false, val: 255.0 }], alpha: false, fmt, lossless, q: 40, max: 0, flip: false, bits: 8 }
     }
     fn noise(p: &Path) {
         let mut s = 7u32;

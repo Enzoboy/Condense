@@ -29,6 +29,26 @@ export const PRESET = {
     ['metal', 'ao', 0, 'smooth'],
   ],
 };
+/** Eigene Vorlagen heißen "eigen:Name" und stehen neben den festen in PRESET, an Stelle 5 liegt ihr Inhalt */
+const OWN = 'eigen:';
+export const isOwn = (p) => !!p && p.startsWith(OWN);
+export const ownId = (name) => OWN + name;
+export const ownPresets = () =>
+  Object.keys(PRESET)
+    .filter(isOwn)
+    .map((k) => ({ name: PRESET[k][0], outs: PRESET[k][5] }));
+export function setOwn(list) {
+  Object.keys(PRESET)
+    .filter(isOwn)
+    .forEach((k) => delete PRESET[k]);
+  list.forEach((t) => {
+    PRESET[ownId(t.name)] = [t.name, t.name + '|Deine Vorlage.', 'gl', '', [], t.outs];
+  });
+}
+/** Name oder Kürzel zu einer Vorlage, sonst nichts */
+export const findPreset = (x) =>
+  Object.keys(PRESET).find((k) => k === x) || Object.keys(PRESET).find((k) => PRESET[k][0].toLowerCase() === String(x).toLowerCase());
+
 export const empty = (v) => ({ tex: null, ch: 0, inv: false, val: v == null ? 0 : v });
 export function link(list, k) {
   // Quelle für eine Bedeutung suchen, Gloss und Roughness dabei umrechnen
@@ -44,9 +64,65 @@ export const rgb = (list, k) => {
   const t = list.find((q) => q.kind === k);
   return [0, 1, 2].map((c) => ({ tex: t ? t.id : null, ch: c, inv: false, val: k === 'normal' && c < 2 ? 128 : 255, used: true })).concat(empty(255));
 };
-export function outputs(list, p) {
+/** Nur PNG und TIFF speichern 16 Bit */
+export const deep = (o) => o.bits === 16 && (o.fmt === 'png' || o.fmt === 'tiff');
+/** Normal und Höhe brauchen Zwischenwerte. Kommt eine davon mit 16 Bit, bleibt sie bei 16 Bit */
+export const depth = (list, slots) =>
+  slots.some((y) => {
+    const t = list.find((q) => q.id === y.tex);
+    return t && t.bits === 16 && (t.kind === 'normal' || t.kind === 'height');
+  })
+    ? 16
+    : 8;
+
+const tail = (m, t) => {
+  // Unbekannte Texturen erkennt eine Vorlage am Ende des Dateinamens
+  const n = t.name.replace(/\.\w+$/, '').toLowerCase();
+  return n.startsWith(m.name.toLowerCase()) ? n.slice(m.name.length) : n;
+};
+/** Belegung und Format eines Pakets als Vorlage, ohne Verweis auf seine Dateien */
+export const asPreset = (m) =>
+  m.outs.map(({ id, slots, ...o }) => ({
+    ...o,
+    slots: slots.map((y) => {
+      const t = m.tex.find((q) => q.id === y.tex);
+      if (!t) return { val: y.val, used: !!y.used };
+      const g = t.kind === 'rough' || t.kind === 'gloss';
+      return {
+        von: g ? ((t.kind === 'rough') !== !!y.inv ? 'rough' : 'smooth') : t.kind,
+        ch: y.ch,
+        ...(g ? {} : { inv: !!y.inv }),
+        ...(t.kind === 'other' ? { ende: tail(m, t) } : {}),
+      };
+    }),
+  }));
+function fill(m, o, y, c) {
+  // ein Platz einer eigenen Vorlage
+  if (!y.von) return { ...empty(y.val), ...(y.used ? { used: true } : {}) };
+  const l = y.von === 'other' ? m.tex.filter((t) => t.kind === 'other' && tail(m, t) === y.ende) : m.tex,
+    s = link(l, y.von);
+  if (s.tex) return { ...s, ch: y.ch, inv: s.inv !== !!y.inv };
+  if (o.type !== 'pack' && c < 3) return { ...empty(o.type === 'normal' && c < 2 ? 128 : 255), used: true };
+  return s;
+}
+
+export function outputs(list, p, name) {
+  const own = PRESET[p][5];
+  if (own) return own.map((o) => ({ ...o, id: 'o' + ids.n++, slots: o.slots.map((y, c) => fill({ tex: list, name: name || '' }, o, y, c)) }));
   const P = PRESET[p],
-    o = (name, type, slots, x) => ({ id: 'o' + ids.n++, name, type, slots, fmt: 'png', q: 90, less: true, max: 0, dir: P[2], ...x });
+    o = (name, type, slots, x) => ({
+      id: 'o' + ids.n++,
+      name,
+      type,
+      slots,
+      fmt: 'png',
+      q: 90,
+      less: true,
+      max: 0,
+      dir: P[2],
+      bits: depth(list, slots),
+      ...x,
+    });
   return [
     o('BaseColor', 'color', rgb(list, 'color'), { fmt: 'jpg', q: 92, less: false }),
     o('Normal', 'normal', rgb(list, 'normal')),
@@ -58,13 +134,14 @@ export function outputs(list, p) {
   ];
 }
 export function withPreset(m, p) {
-  // Kanäle nach Vorlage, Format und Größe bleiben
+  // Kanäle nach Vorlage. Bei den festen bleiben Format und Größe, eigene bringen sie mit
+  if (isOwn(p)) return { ...m, preset: p, outs: outputs(m.tex, p, m.name) };
   return {
     ...m,
     preset: p,
     outs: outputs(m.tex, p).map((o) => {
       const old = m.outs.find((q) => q.type === o.type);
-      return old ? { ...o, fmt: old.fmt, q: old.q, less: old.less, max: old.max } : o;
+      return old ? { ...o, fmt: old.fmt, q: old.q, less: old.less, max: old.max, bits: old.bits } : o;
     }),
   };
 }
@@ -76,13 +153,15 @@ export const withoutTex = (m, tid) => ({
 export function joinTex(m, add) {
   // Neue Texturen füllen nur leere Kanäle. Einstellungen bleiben
   const tex = m.tex.concat(add),
-    fresh = outputs(tex, m.preset || 'gltf');
+    own = isOwn(m.preset), // eine eigene Vorlage bestimmt auch die Farbtiefe
+    fresh = outputs(tex, PRESET[m.preset] ? m.preset : 'gltf', m.name);
   return {
     ...m,
     tex,
     outs: m.outs.map((o) => {
       const n = fresh.find((q) => q.name === o.name);
-      return { ...o, slots: o.slots.map((y, c) => (y.tex || !n ? y : n.slots[c])) };
+      const slots = o.slots.map((y, c) => (y.tex || !n ? y : n.slots[c]));
+      return { ...o, slots, bits: Math.max(o.bits, own || o.slots.some((y) => y.tex) ? 8 : depth(tex, slots)) };
     }),
   };
 }
@@ -96,6 +175,26 @@ export const FMT = {
   jpg: ['JPG', 'jpg', false],
   webq: ['WebP', 'webp', false],
 };
+export const fmtName = (o) => FMT[o.fmt][0] + (deep(o) ? ' 16' : '');
+/** Zeigt das Paket noch genau seine eigene Vorlage? Feste Vorlagen legen nur die Kanäle fest */
+export function preset(m) {
+  if (!isOwn(m.preset) || !PRESET[m.preset]) return PRESET[m.preset] ? m.preset : '';
+  const bare = (l) =>
+    JSON.stringify(
+      l.map((o) => [
+        o.name,
+        o.type,
+        o.fmt,
+        o.less,
+        o.less || o.q,
+        o.max,
+        o.dir,
+        deep(o),
+        o.slots.map((y) => [y.tex, y.ch, !!y.inv, y.tex ? 0 : y.val]),
+      ]),
+    );
+  return bare(m.outs) === bare(outputs(m.tex, m.preset, m.name)) ? m.preset : '';
+}
 export const LIMIT = { normal: 2, pack: 8, color: 12 };
 export const nf = (x, d) => x.toLocaleString('de-DE', { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 });
 export const kb = (b) => (b >= 1048576 ? nf(b / 1048576, 1) + ' MB' : nf(b / 1024) + ' kB');

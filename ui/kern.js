@@ -60,9 +60,17 @@ export const kern = {
     const d = take(Uint8Array, n * 4);
     return r.same ? { ...info, d, out: d, err: null } : { ...info, d, out: take(Uint8Array, n * 4), err: take(Float32Array, n) };
   },
+  /** Ausschnitt in voller Auflösung, Lage in Pixeln der Ausgabe */
+  async part(job, side, x, y, w, h, to) {
+    const { head: r, take } = frame(await call('part', { ...job, side, x, y, w, h, to }));
+    return { ...r, d: take(Uint8Array, r.w * r.h * 4) };
+  },
+  stamps: (paths) => call('stamps', { paths }),
+  loadPresets: () => call('load_presets'),
+  savePresets: (list) => call('save_presets', { list }),
   async before(job) {
     const { head: r, take } = frame(await call('before', job));
-    return { w: r.w, h: r.h, d: take(Uint8Array, r.w * r.h * 4) };
+    return { w: r.w, h: r.h, W: r.fullW, H: r.fullH, d: take(Uint8Array, r.w * r.h * 4) };
   },
 
   /** Dateien aus dem Explorer. `over` meldet, ob gerade Dateien über dem Fenster sind. */

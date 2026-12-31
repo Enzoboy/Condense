@@ -1,6 +1,28 @@
 // Was Claude lesen und ändern kann. Reine Funktionen: Sie bekommen den Stand und liefern Text oder einen neuen Stand.
 // Fehler sind Sätze für Claude, damit der nächste Versuch gelingt.
-import { CH, FMT, KIND, PRESET, checks, empty, hasA, ids, joinTex, kb, link, lossy, rgb, withPreset, withoutTex } from './model.js';
+import {
+  CH,
+  FMT,
+  KIND,
+  PRESET,
+  checks,
+  deep,
+  depth,
+  empty,
+  findPreset,
+  fmtName,
+  hasA,
+  ids,
+  joinTex,
+  kb,
+  link,
+  lossy,
+  ownPresets,
+  preset,
+  rgb,
+  withPreset,
+  withoutTex,
+} from './model.js';
 
 const TYPE = { color: 'farbe', normal: 'normal', pack: 'gepackt' };
 const DIR = { gl: 'opengl', dx: 'directx', both: 'beide' };
@@ -16,8 +38,14 @@ export const packs = (n) => (n === 1 ? '1 Paket' : n + ' Pakete');
 
 const finder = (m) => (id) => (id ? m.tex.find((t) => t.id === id) : null);
 const issues = (m, o, R) => checks(o, R, finder(m)).filter((c) => c[0]);
-const tex = (t) => KIND[t.kind][0] + (t.fehlt ? ' (Datei fehlt)' : ' ' + t.w + '×' + t.h) + (t.kind === 'normal' ? ' ' + DIR[t.dir] : '');
-const how = (o) => FMT[o.fmt][0] + (o.fmt === 'webp' || lossy(o) ? (lossy(o) ? ' mit Verlust, Qualität ' + Math.round(o.q) : ' verlustfrei') : '');
+const tex = (t) =>
+  KIND[t.kind][0] +
+  (t.fehlt ? ' (Datei fehlt)' : ' ' + t.w + '×' + t.h + (t.bits === 16 ? ' 16 Bit' : '')) +
+  (t.kind === 'normal' ? ' ' + DIR[t.dir] : '');
+const how = (o) =>
+  fmtName(o) +
+  (deep(o) ? ' Bit' : '') +
+  (o.fmt === 'webp' || lossy(o) ? (lossy(o) ? ' mit Verlust, Qualität ' + Math.round(o.q) : ' verlustfrei') : '');
 
 export function pick(s, name) {
   if (s.mats[0].leer) fail('Es sind keine Texturen geöffnet. Öffnen kann sie nur der Nutzer.');
@@ -41,10 +69,11 @@ export function overview(s, result, from = 0) {
     offenes_paket: m.name,
     gewaehlte_ausgabe: (m.outs.find((o) => o.id === s.out) || m.outs[0]).name,
     anzahl_pakete: s.mats.length,
+    eigene_vorlagen: ownPresets().map((t) => t.name),
     pakete: page.map((x) => ({
       name: x.name,
       im_export: x.on,
-      vorlage: x.preset ? PRESET[x.preset][0] : 'eigene',
+      vorlage: preset(x) ? PRESET[preset(x)][0] : 'keine',
       texturen: x.tex.map(tex).join(', '),
       ausgaben: x.outs.map((o) => {
         const R = result(x, o),
@@ -68,7 +97,7 @@ export function details(s, name, result) {
   return {
     name: m.name,
     im_export: m.on,
-    vorlage: m.preset ? PRESET[m.preset][0] : 'eigene',
+    vorlage: preset(m) ? PRESET[preset(m)][0] : 'keine',
     texturen: m.tex.map((t) => ({
       textur: t.name,
       art: t.kind,
@@ -87,6 +116,7 @@ export function details(s, name, result) {
         typ: TYPE[o.type],
         format: o.fmt,
         verlustfrei: !lossy(o),
+        bit: deep(o) ? 16 : 8,
         ...(lossy(o) ? { qualitaet: Math.round(o.q) } : {}),
         groesse: o.max || 'Original',
         ...(o.type === 'normal' ? { richtung: DIR[o.dir] } : {}),
@@ -135,6 +165,11 @@ function settings(m, o, a) {
     n.fmt = o.fmt === 'webp' || hasA(o) ? 'webp' : 'jpg';
   }
   if (n.fmt === 'jpg' && hasA(n)) fail(who + 'JPG hat keinen Kanal A, er ginge verloren. Nimm webp oder png.');
+  if (a.bit != null) {
+    if (a.bit !== 8 && a.bit !== 16) fail('„bit“ ist 8 oder 16.');
+    if (a.bit === 16 && a.format != null && !deep({ ...n, bits: 16 })) fail('16 Bit gehen nur mit png und tiff.');
+    n.bits = a.bit;
+  }
   if (a.qualitaet != null && lossy(n)) n.q = Math.min(99, Math.max(1, Math.round(a.qualitaet)));
   if (a.groesse != null) {
     if (a.groesse && ![64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384].includes(a.groesse))
@@ -183,7 +218,9 @@ function channel(m, o, a, notes) {
     fail('„quellkanal“ und „umkehren“ brauchen eine Textur im Kanal ' + a.kanal + '.');
   if (src != null && whole) fail('„quellkanal“ geht nur bei einem einzelnen Kanal.');
   fresh = fresh.map((y) => ({ ...y, ...(src != null ? { ch: src } : {}), ...(a.umkehren != null ? { inv: a.umkehren } : {}) }));
-  return { ...o, slots: o.slots.map((y, i) => (i >= c && i < c + fresh.length ? fresh[i - c] : y)) };
+  const slots = o.slots.map((y, i) => (i >= c && i < c + fresh.length ? fresh[i - c] : y)),
+    had = depth(m.tex, o.slots) === 16; // erst mit einer Normal oder Höhe in 16 Bit wechselt auch die Ausgabe
+  return { ...o, slots, bits: had ? o.bits : Math.max(o.bits, depth(m.tex, fresh)) };
 }
 
 const NEEDS = {
@@ -200,11 +237,12 @@ const NEEDS = {
 function describe(a) {
   // kurzer Text für die Karte im Chat
   const w = a.ausgabe || { farbe: 'Farbe', normal: 'Normal', gepackt: 'Gepackte', alle: 'Alle Ausgaben' }[a.typ] || '';
-  if (a.aktion === 'vorlage') return 'Vorlage ' + PRESET[a.vorlage][0];
+  if (a.aktion === 'vorlage') return 'Vorlage ' + PRESET[findPreset(a.vorlage) || 'gltf'][0];
   if (a.aktion === 'ausgabe') {
     const x = [
       a.format && FMT[a.format][0],
       a.verlustfrei === true ? 'verlustfrei' : a.verlustfrei === false ? 'mit Verlust' : '',
+      a.bit != null && a.bit + ' Bit',
       a.qualitaet != null && 'Qualität ' + a.qualitaet,
       a.groesse != null && (a.groesse ? (a.groesse >= 1024 ? a.groesse / 1024 + 'K' : a.groesse) : 'Originalgröße'),
       a.richtung && { opengl: 'OpenGL', directx: 'DirectX', beide: 'OpenGL und DirectX' }[a.richtung],
@@ -308,31 +346,36 @@ function step(mats, a, notes) {
         );
 
   switch (a.aktion) {
-    case 'vorlage':
-      if (!PRESET[a.vorlage]) fail('„vorlage“ ist gltf, unreal oder unity.');
+    case 'vorlage': {
+      const p =
+        findPreset(a.vorlage) || fail('Die Vorlage „' + a.vorlage + '“ gibt es nicht, nur ' + list(Object.values(PRESET).map((x) => x[0])) + '.');
       return each((m) => {
-        const n = withPreset(m, a.vorlage),
+        const n = withPreset(m, p),
           plain = (x) => x.outs.map((o) => ({ ...o, id: '' }));
         return m.preset === n.preset && same(plain(m), plain(n)) ? m : n;
       });
+    }
     case 'ausgabe': {
       if (a.ausgabe == null && a.typ == null) fail('Nenne „ausgabe“ oder „typ“.');
-      if (!['format', 'verlustfrei', 'qualitaet', 'groesse', 'richtung', 'neuer_name'].some((k) => a[k] != null))
+      if (!['format', 'bit', 'verlustfrei', 'qualitaet', 'groesse', 'richtung', 'neuer_name'].some((k) => a[k] != null))
         fail('Es fehlt, was sich ändern soll.');
       let dir = false,
-        q = false;
+        q = false,
+        wide = false;
       const l = found(
         each(
           outs((m, o) => {
             const n = settings(m, o, a);
             dir = dir || o.type === 'normal';
             q = q || lossy(n);
+            wide = wide || deep(n);
             return n;
           }),
         ),
       );
       if (a.richtung != null && !dir) fail('„richtung“ gilt nur für Normal Maps.');
       if (a.qualitaet != null && !q) fail('„qualitaet“ wirkt nur beim Speichern mit Verlust.');
+      if (a.bit === 16 && !wide) fail('16 Bit gehen nur mit png und tiff.');
       return l;
     }
     case 'kanal':
@@ -358,6 +401,7 @@ function step(mats, a, notes) {
             less: true,
             max: 0,
             dir: 'gl',
+            bits: 8,
           },
         ],
       }));

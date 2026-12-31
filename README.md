@@ -11,6 +11,13 @@ Bauen: `cargo test --workspace`, dann im Ordner `app`: `npx @tauri-apps/cli@2 bu
 
 Projekte (`.condense`) sind JSON. Sie merken sich jede Textur relativ zum Projekt und mit vollem Pfad. `ui/projekt.js` beschreibt den Inhalt, `app/src/project.rs` die Pfade und die Sicherung.
 
+## Vorlagen, Neuladen, volle Auflösung
+
+- Eigene Vorlagen liegen als `vorlagen.json` im Datenordner des Programms. Sie merken sich je Kanal die Bedeutung (AO, Roughness und so weiter), nicht die Datei.
+- `ui/frisch.js` fragt alle 1,5 Sekunden nach Datum und Größe der Quellen. Erst wenn eine geänderte Datei zweimal gleich aussieht, wird sie neu geladen. Rückgängig und Speicherzeichen bleiben davon unberührt.
+- Vorschaubilder haben höchstens 2048 Pixel. `ui/kacheln.js` holt beim Zoomen den sichtbaren Teil in voller Auflösung (`part` in `app/src/main.rs`).
+- 16 Bit gibt es für PNG und TIFF. Neue Ausgaben bekommen sie von selbst, wenn eine Normal Map oder Höhe mit 16 Bit darin liegt.
+
 ## Claude
 
 Das Chatfenster startet das installierte Claude Code (`app/src/chat.rs`), je Nachricht ein Aufruf. Die Anmeldung macht der Nutzer in Claude Code selbst, Condense sieht keine Zugangsdaten. Claude Code hat dort nur vier Werkzeuge (`app/src/tools.json`). Es ruft sie über `condense --mcp` (`app/src/mcp.rs`), das offene Fenster führt sie aus (`ui/claude.js`). Den Export startet nur der Nutzer.

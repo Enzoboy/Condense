@@ -45,6 +45,46 @@ export const lost = {
   pv: { w: 1, h: 1, d: new Uint8Array([60, 60, 60, 255]) },
 };
 
+/** Name, Art, Format und Größe einer Ausgabe, geprüft */
+function setup(o) {
+  const type = one(o.type, ['color', 'normal', 'pack'], 'pack'),
+    fmt = one(
+      o.fmt,
+      Object.values(FMT).map((f) => f[1]),
+      'png',
+    );
+  return {
+    name: str(o.name, 'Maske'),
+    type,
+    fmt,
+    less: fmt === 'jpg' ? false : fmt === 'webp' ? o.less !== false : true,
+    q: int(o.q, 90, 1, 99),
+    max: int(o.max, 0, 0, 16384),
+    dir: one(o.dir, ['gl', 'dx', 'both'], 'gl'),
+    bits: o.bits === 16 ? 16 : 8,
+  };
+}
+/** Eigene Vorlagen aus ihrer Datei. Was nicht passt, fällt weg */
+export const readPresets = (list) =>
+  arr(list)
+    .filter((t) => t && typeof t.name === 'string' && t.name && arr(t.outs).length)
+    .map((t) => ({
+      name: t.name,
+      outs: t.outs
+        .filter((o) => o && typeof o === 'object')
+        .map((o) => ({
+          ...setup(o),
+          slots: [0, 1, 2, 3].map((c) => {
+            const y = arr(o.slots)[c] || {},
+              von = one(y.von, [...Object.keys(KIND), 'smooth'], '');
+            return von
+              ? { von, ch: int(y.ch, 0, 0, 3), inv: !!y.inv, ...(von === 'other' ? { ende: str(y.ende, '') } : {}) }
+              : { val: int(y.val, c === 3 ? 255 : 0, 0, 255), used: !!y.used };
+          }),
+        })),
+    }))
+    .filter((t) => t.outs.length);
+
 /** `got`: Pfad zu geladener Textur. Was dort fehlt, wird als fehlend eingetragen. */
 export function fromFile(doc, got) {
   const mats = arr(doc.mats)
@@ -65,13 +105,6 @@ export function fromFile(doc, got) {
       const outs = arr(m.outs)
         .filter((o) => o && typeof o === 'object')
         .map((o) => {
-          const type = one(o.type, ['color', 'normal', 'pack'], 'pack'),
-            fmt = one(
-              o.fmt,
-              Object.values(FMT).map((f) => f[1]),
-              'png',
-            ),
-            less = fmt === 'jpg' ? false : fmt === 'webp' ? o.less !== false : true;
           const slots = [0, 1, 2, 3].map((c) => {
             const y = arr(o.slots)[c];
             if (!y || typeof y !== 'object') return empty(c === 3 ? 255 : 0);
@@ -81,14 +114,8 @@ export function fromFile(doc, got) {
           });
           return {
             id: 'o' + ids.n++,
-            name: str(o.name, 'Maske'),
-            type,
+            ...setup(o),
             slots,
-            fmt,
-            less,
-            q: int(o.q, 90, 1, 99),
-            max: int(o.max, 0, 0, 16384),
-            dir: one(o.dir, ['gl', 'dx', 'both'], 'gl'),
           };
         });
       return {

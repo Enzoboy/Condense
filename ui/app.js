@@ -4,10 +4,44 @@ import { change, details, output, overview, packs, pick, texture } from './claud
 import { canvasOf, clamp } from './grund.js';
 import { IC } from './icons.js';
 import { kern } from './kern.js';
-import { CH, FMT, KIND, LIMIT, OK, PRESET, checks, empty, hasA, ids, kb, light, lossy, nf, outputs, px, sizes, uses } from './model.js';
+import {
+  CH,
+  FMT,
+  KIND,
+  LIMIT,
+  OK,
+  PRESET,
+  asPreset,
+  checks,
+  deep,
+  depth,
+  empty,
+  findPreset,
+  fmtName,
+  hasA,
+  ids,
+  joinTex,
+  isOwn,
+  kb,
+  light,
+  lossy,
+  nf,
+  outputs,
+  ownId,
+  ownPresets,
+  preset,
+  px,
+  setOwn,
+  sizes,
+  uses,
+  withPreset,
+  withoutTex,
+} from './model.js';
 import { guess, guessDir, packName } from './namen.js';
-import { fromFile, toFile } from './projekt.js';
+import { fromFile, readPresets, toFile } from './projekt.js';
 import { start } from './runtime.js';
+import { Fresh } from './frisch.js';
+import { Tiles } from './kacheln.js';
 
 const PLAN = { open: 'liegt bereit, nicht gestartet', run: 'läuft', done: 'fertig', part: 'mit Problemen beendet', drop: 'verworfen' };
 
@@ -34,7 +68,8 @@ class App {
           (w) => {
             w.preventDefault();
             const v = this.v4,
-              n = clamp(v.s * Math.exp(w.deltaY * 0.0015), 0.03, 1);
+              r = this.full(this.o()),
+              n = clamp(v.s * Math.exp(w.deltaY * 0.0015), Math.min(0.03, 60 / ((r && r.W) || 1)), 1);
             v.x += (v.s - n) / 2;
             v.y += (v.s - n) / 2;
             v.s = n;
@@ -43,6 +78,8 @@ class App {
           { passive: false },
         );
     };
+    this.tiles = new Tiles(() => this.paint());
+    this.fresh_ = new Fresh();
     this.log = new Log();
     this.turnNo = 0;
     this.v4 = { x: 0.06, y: 0.06, s: 0.25, cut: 0.5 };
@@ -80,6 +117,8 @@ class App {
       got: 0, // Ergebnis der letzten Installation, 0 heißt gut
       say_: '',
       draft: null,
+      tpl: null, // Name der neuen Vorlage, solange das Feld offen ist
+      del: '', // Vorlage, die der nächste Klick löscht
       info: '',
       msg: '',
       bad: false,
@@ -142,6 +181,7 @@ class App {
       o.less ? 0 : o.q,
       o.max,
       o.dir,
+      deep(o),
       o.slots.map((s) => {
         const t = f(s.tex);
         return t && [t.dir, t.stamp];
@@ -171,6 +211,7 @@ class App {
         lossless: !!o.less,
         q: Math.round(o.q),
         max: o.max,
+        bits: deep(o) ? 16 : 8,
         flip: o.type === 'normal' && !!g && g.dir !== (dir || (o.dir === 'dx' ? 'dx' : 'gl')),
       },
     };
@@ -368,6 +409,7 @@ class App {
               ? { tex: tid, ch: t.kind === 'other' ? c : 0, inv: false, val: 0, used: true }
               : s,
         ),
+        bits: depth(m.tex, o.slots) === 16 ? o.bits : Math.max(o.bits, depth([t], [{ tex: tid }])),
       },
       { out: id, slot: c, tx: null, side: '' },
     );
@@ -592,12 +634,72 @@ class App {
     });
     this.setState({
       mats,
-      out: mats[s.cur].outs[2].id,
+      out: (mats[s.cur].outs[2] || mats[s.cur].outs[0]).id,
       slot: -1,
       tx: null,
       msg: PRESET[p][0] + (s.all ? ' gilt für alle Pakete.' : ' gilt für ' + mats[s.cur].name + '.'),
       bad: false,
     });
+  }
+  // ---------- Eigene Vorlagen ----------
+  nameTpl() {
+    if (this.m().leer) return this.say('Öffne zuerst Texturen.', true);
+    const p = preset(this.m());
+    this.setState({ tpl: isOwn(p) ? PRESET[p][0] : '', dd: '', del: '' });
+    setTimeout(() => {
+      const e = this.el.root.querySelector('.nm');
+      if (e) {
+        e.focus();
+        e.select();
+      }
+    }, 40);
+  }
+  async keepTpl() {
+    const name = (this.state.tpl || '').trim().replace(/\s+/g, ' '),
+      hit = name && findPreset(name),
+      m = this.m();
+    if (!name) return this.say('Gib der Vorlage einen Namen.', true);
+    if (hit && !isOwn(hit)) return this.say('Der Name „' + name + '“ gehört schon einer festen Vorlage.', true);
+    const list = ownPresets()
+      .filter((t) => ownId(t.name) !== hit)
+      .concat({ name, outs: asPreset(m) })
+      .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    try {
+      await kern.savePresets(list);
+    } catch (e) {
+      return this.say('Die Vorlage ist nicht gespeichert. ' + e, true);
+    }
+    setOwn(list);
+    this.save();
+    this.lastPreset = ownId(name);
+    this.setState((s) => ({
+      mats: s.mats.map((q) => (q.id === m.id ? { ...q, preset: ownId(name) } : q)),
+      tpl: null,
+      msg: 'Vorlage ' + name + (hit ? ' ersetzt.' : ' gespeichert.'),
+      bad: false,
+    }));
+    this.el.root.focus({ preventScroll: true });
+  }
+  async dropTpl() {
+    // Löschen geht nicht mit Strg + Z zurück, darum zwei Klicks
+    const p = preset(this.m());
+    if (!isOwn(p)) return;
+    clearTimeout(this.delT);
+    if (this.state.del !== p) {
+      this.setState({ del: p, msg: 'Klick noch einmal, dann ist die Vorlage ' + PRESET[p][0] + ' gelöscht.', bad: true });
+      this.delT = setTimeout(() => this.setState({ del: '' }), 4000);
+      return;
+    }
+    const name = PRESET[p][0],
+      list = ownPresets().filter((t) => ownId(t.name) !== p);
+    try {
+      await kern.savePresets(list);
+    } catch (e) {
+      return this.say('Die Vorlage ist noch da. ' + e, true);
+    }
+    setOwn(list);
+    if (this.lastPreset === p) this.lastPreset = '';
+    this.setState({ del: '', msg: 'Vorlage ' + name + ' gelöscht.', bad: false });
   }
   add() {
     if (this.m().leer) return;
@@ -612,6 +714,7 @@ class App {
       less: true,
       max: 0,
       dir: 'gl',
+      bits: 8,
     };
     this.mat((m) => ({ ...m, preset: '', outs: [...m.outs, o] }), {
       out: o.id,
@@ -832,24 +935,35 @@ class App {
       c.getContext('2d').drawImage(B.still(n, { shape, show: 0, y: 0.5, p: 0.25, z: 1.12, l: -34, t: 1, dir }), 0, 0);
       return look(c, { zeigt: 'Material mit allen Ausgaben' });
     }
-    let r, name;
+    let r, name, job, side;
     if (a.ausgabe != null) {
       const o = output(m, a.ausgabe);
       name = o.name;
       r = this.full(o);
       if (!r || r.k !== this.key(m, o)) r = await this.calc(m, o, true);
       if (r.fail) throw new Error(name + ' lässt sich nicht berechnen: ' + r.fail);
+      job = this.job(m, o);
+      side = lossy(o) ? 'out' : 'raw';
       r = { w: r.w, h: r.h, d: r.out, W: r.W, H: r.H };
     } else {
       const t = texture(m, a.textur);
       if (t.fehlt) throw new Error('Die Datei ' + t.name + ' fehlt.');
       name = t.name;
       const slot = (ch) => ({ tex: t.id, ch, inv: false, val: 0, used: true });
-      r = await kern.before(this.job(m, { type: 'pack', slots: [0, 1, 2, 3].map(slot), fmt: 'png', less: true, q: 90, max: 0, dir: 'gl' }));
-      r = { ...r, W: t.w, H: t.h };
+      job = this.job(m, { type: 'pack', slots: [0, 1, 2, 3].map(slot), fmt: 'png', less: true, q: 90, max: 0, dir: 'gl', bits: 8 });
+      side = 'before';
+      r = await kern.before(job);
+    }
+    let q = Array.isArray(a.ausschnitt) && a.ausschnitt.length === 4 ? a.ausschnitt : [0, 0, 1, 1];
+    if (r.W > r.w && (q[2] < 1 || q[3] < 1)) {
+      // Das Vorschaubild ist verkleinert, der Ausschnitt kommt darum aus dem vollen Bild
+      const x = Math.floor(clamp(q[0], 0, 1) * (r.W - 1)),
+        y = Math.floor(clamp(q[1], 0, 1) * (r.H - 1)),
+        p = await kern.part(job, side, x, y, Math.max(1, Math.round(q[2] * r.W)), Math.max(1, Math.round(q[3] * r.H)), 2 * n);
+      r = { w: p.w, h: p.h, d: p.d, W: r.W, H: r.H };
+      q = [0, 0, 1, 1];
     }
     const ch = 'RGBA'.indexOf(a.kanal && a.kanal !== 'RGB' ? a.kanal : '-'),
-      q = Array.isArray(a.ausschnitt) && a.ausschnitt.length === 4 ? a.ausschnitt : [0, 0, 1, 1],
       x = Math.floor(clamp(q[0], 0, 1) * (r.w - 1)),
       y = Math.floor(clamp(q[1], 0, 1) * (r.h - 1)),
       w = clamp(Math.round(q[2] * r.w), 1, r.w - x),
@@ -1204,7 +1318,54 @@ class App {
     const mats = [this.blank()];
     this.setState({ mats, cur: 0, out: mats[0].outs[2].id, slot: -1, tx: null, fin: {}, xp: false, side: '', msg: 'Neues Projekt.', bad: false });
   }
+  async watch() {
+    // Texturen, die ein anderes Programm geändert hat, neu laden
+    if (this.watching || this.loading || this.busy || this.m().leer) return;
+    this.watching = true;
+    try {
+      const all = this.state.mats.flatMap((m) => m.tex),
+        by = await this.fresh_.look(all, kern);
+      // Nichts dazwischenschieben, während gespeichert, exportiert oder gezogen wird. Die nächste Runde holt es nach
+      if (!by.size || this.loading || this.busy || this.drag || this.held) return;
+      const s = this.state,
+        { put, names, gone } = this.fresh_.apply(by),
+        mats = put(s.mats),
+        turn = (l) => l.forEach((h) => (h.mats = put(h.mats)));
+      turn(this.hist);
+      turn(this.redo);
+      [this.saved, this.kept].forEach((l) => l && (l[0] = put(l[0])));
+      this.log.items.forEach((x) => {
+        if (x.kind === 'change') {
+          x.before = put(x.before);
+          x.after = put(x.after);
+        }
+      });
+      const n = names.size,
+        k = gone.size;
+      this.setState({
+        mats,
+        fin: {},
+        msg: [
+          n && (n === 1 ? [...names][0] : n + ' Texturen') + ' neu geladen.',
+          k && (k === 1 ? [...gone][0] + ' fehlt jetzt.' : k + ' Texturen fehlen jetzt.'),
+        ]
+          .filter(Boolean)
+          .join(' '),
+        bad: k > 0,
+      });
+    } catch (e) {
+      if (String(e) !== this.wail) this.say((this.wail = String(e)), true); // jeden Fehler nur einmal
+    } finally {
+      this.watching = false;
+    }
+  }
   async begin() {
+    try {
+      setOwn(readPresets(await kern.loadPresets()));
+    } catch (e) {
+      this.say(String(e), true);
+    }
+    setInterval(() => this.watch(), 1500);
     kern.onSaveAndQuit(async () => {
       if (await this.saveProject()) kern.quit();
     });
@@ -1267,7 +1428,7 @@ class App {
           n = 2;
         while (mats.some((m) => m.name.toLowerCase() === name.toLowerCase())) name = g.name + '_' + n++;
         const p = this.lastPreset || 'gltf';
-        mats.push({ id: 'm' + ids.n++, src, name, tex: g.tex, preset: p, outs: outputs(g.tex, p), on: true });
+        mats.push({ id: 'm' + ids.n++, src, name, tex: g.tex, preset: p, outs: outputs(g.tex, p, name), on: true });
         first = first || mats[mats.length - 1].id;
       } else {
         mats[i] = joinTex(mats[i], g.tex);
@@ -1447,7 +1608,7 @@ class App {
             cls: cls(me, 'xc'),
             on: st(me),
             st: dim,
-            fmt: FMT[o.fmt][0],
+            fmt: fmtName(o),
             kb: R ? kb(size) : '…',
             c: bad ? '#e0a845' : '#e9e9e9',
             sc: bad ? '#e0a845' : s.fin[o.id] === 1 ? '#3cc28e' : 'transparent',
@@ -1662,7 +1823,8 @@ class App {
     const c = this.el.flat,
       v = this.v2,
       z = v.z || this.fitZ(),
-      n = clamp(z * k, 0.05, 40),
+      r = this.full(this.o()),
+      n = clamp(z * k, 0.05, 40 * (r ? r.W / r.w : 1)),
       x = p[0] - c.clientWidth / 2 - v.x,
       y = p[1] - c.clientHeight / 2 - v.y;
     v.x += x - (x * n) / z;
@@ -1675,7 +1837,7 @@ class App {
       s = this.state,
       r = this.full(this.o());
     if (!c || !c.clientWidth) return;
-    const k = window.devicePixelRatio || 1,
+    const k = (window.devicePixelRatio || 1) * s.zoom,
       W = Math.round(c.clientWidth * k),
       H = Math.round(c.clientHeight * k);
     if (c.width !== W || c.height !== H) {
@@ -1709,12 +1871,29 @@ class App {
       }),
     );
     const z = this.v2.z || this.fitZ(),
-      x = c.clientWidth / 2 + this.v2.x - (r.w * z) / 2,
-      y = c.clientHeight / 2 + 12 + this.v2.y - (r.h * z) / 2;
+      snap = (v) => Math.round(v * k) / k, // auf ganze Bildschirmpixel, sonst wird das Bild bei 100 % weich
+      x = snap(c.clientWidth / 2 + this.v2.x - (r.w * z) / 2),
+      y = snap(c.clientHeight / 2 + 12 + this.v2.y - (r.h * z) / 2);
     this.box = [x, y, z, r];
     g.imageSmoothingEnabled = z * k < 2;
     g.imageSmoothingQuality = 'high';
     g.drawImage(im, x, y, r.w * z, r.h * z);
+    if (s.mode > 5) return; // die Abweichung gibt es nur in der Vorschau
+    const o = this.o(),
+      zx = (z * r.w) / r.W,
+      zy = (z * r.h) / r.H;
+    this.tiles.draw(g, 'f', this.source(o, r, s.orig), s.mode, {
+      x: -x / zx,
+      y: -y / zy,
+      w: W / k / zx,
+      h: H / k / zy,
+      at: [x, y, zx, zy],
+      px: k,
+    });
+  }
+  source(o, r, orig) {
+    // Woher ein Ausschnitt in voller Auflösung kommt. Verlustfrei ist die Datei gleich der Rechnung
+    return { key: r.k, side: lossy(o) && !orig ? 'out' : 'raw', W: r.W, H: r.H, w: r.w, h: r.h, job: () => this.job(this.m(), o) };
   }
   compare() {
     // links die gepackte Quelle in voller Größe, rechts die gespeicherte Datei
@@ -1750,10 +1929,13 @@ class App {
     const vh = Math.min(1, (((v.s * H) / W) * A.width) / A.height);
     v.x = clamp(v.x, 0, 1 - v.s);
     v.y = clamp(v.y, 0, 1 - vh);
+    const DH = (vh / ((((v.s * H) / W) * A.width) / A.height)) * H,
+      R = this.source(o, r, false),
+      L = orig.k === r.k ? this.source(o, r, true) : { ...R, key: orig.k, side: 'before', W: orig.W, H: orig.H, w: orig.w, h: orig.h };
     [
-      [A, 0, x],
-      [B, x, W],
-    ].forEach(([im, a, b]) => {
+      [A, 0, x, L, 'l'],
+      [B, x, W, R, R.side === L.side ? 'l' : 'r'],
+    ].forEach(([im, a, b, src, slot]) => {
       if (b <= a) return;
       g.save();
       g.beginPath();
@@ -1761,7 +1943,17 @@ class App {
       g.clip();
       g.imageSmoothingEnabled = im.width * v.s > W / 1.5;
       g.imageSmoothingQuality = 'high';
-      g.drawImage(im, v.x * im.width, v.y * im.height, v.s * im.width, vh * im.height, 0, 0, W, (vh / ((((v.s * H) / W) * A.width) / A.height)) * H);
+      g.drawImage(im, v.x * im.width, v.y * im.height, v.s * im.width, vh * im.height, 0, 0, W, DH);
+      const zx = W / (v.s * src.W),
+        zy = DH / (vh * src.H);
+      this.tiles.draw(g, slot, src, 1, {
+        x: v.x * src.W,
+        y: v.y * src.H,
+        w: v.s * src.W,
+        h: vh * src.H,
+        at: [-v.x * src.W * zx, -v.y * src.H * zy, zx, zy],
+        px: 1,
+      });
       g.restore();
     });
     g.fillStyle = '#fff';
@@ -1821,7 +2013,7 @@ class App {
     // Balken: Dateigröße gegen unkomprimiert, Abweichung gegen die Grenze
     const f = this.find(m),
       src = o.slots.map((y) => f(y.tex)).filter(Boolean),
-      raw = Math.max(1, ...src.map((t) => t.w * t.h)) * (hasA(o) ? 4 : 3),
+      raw = Math.max(1, ...src.map((t) => t.w * t.h)) * (hasA(o) ? 4 : 3) * (deep(o) ? 2 : 1),
       ok = R && !R.fail,
       ls = ok && lossy(o),
       lim = LIMIT[o.type],
@@ -2020,11 +2212,11 @@ class App {
     const x = Math.floor((p[0] - b[0]) / b[2]),
       y = Math.floor((p[1] - b[1]) / b[2]),
       r = b[3],
-      i = (y * r.w + x) * 4;
+      i = (y * r.w + x) * 4,
+      full = this.state.orig ? null : this.tiles.at('f', r.k, (((p[0] - b[0]) / b[2]) * r.W) / r.w, (((p[1] - b[1]) / b[2]) * r.H) / r.h),
+      q = full || r.out.subarray(i, i + 4);
     this.el.pos.textContent =
-      x < 0 || y < 0 || x >= r.w || y >= r.h
-        ? ''
-        : 'R ' + r.out[i] + '   G ' + r.out[i + 1] + '   B ' + r.out[i + 2] + (hasA(this.o()) ? '   A ' + r.out[i + 3] : '');
+      x < 0 || y < 0 || x >= r.w || y >= r.h ? '' : 'R ' + q[0] + '   G ' + q[1] + '   B ' + q[2] + (hasA(this.o()) ? '   A ' + q[3] : '');
   }
   ballDown(e) {
     this.el.root.focus({ preventScroll: true });
@@ -2125,7 +2317,9 @@ class App {
       return this.openChat();
     }
     if (k === '0') {
-      this.v2 = { z: 1, x: 0, y: 0 };
+      // Ein Pixel der Ausgabe ist ein Pixel des Bildschirms
+      const r = this.full(this.o());
+      this.v2 = { z: (r ? r.W / r.w : 1) / ((window.devicePixelRatio || 1) * s.zoom), x: 0, y: 0 };
       return this.setState({ view: 3 });
     }
     if (k === 'd') {
@@ -2267,6 +2461,7 @@ class App {
       cls = (b, x) => (x || 'rb') + (b ? ' on' : ''),
       st = (x) => (x ? 'true' : 'false'),
       T = s.tx && f(s.tx),
+      pre = preset(m),
       sl = s.slot >= 0 && !T ? o.slots[s.slot] : null,
       whole = o.type !== 'pack' && s.slot < 3,
       R = this.res(m, o),
@@ -2409,18 +2604,35 @@ class App {
         'Gilt für|' +
         (s.all ? 'Änderungen gelten für alle ' + s.mats.length + ' Pakete.' : 'Änderungen gelten nur für ' + m.name + '.') +
         '|Klick schaltet um.',
-      preset: [
+      preset: (s.tpl != null ? [] : [0]).map(() =>
         this.dd(
           'preset',
           'rgb',
-          m.preset,
+          pre,
           Object.keys(PRESET)
-            .map((p) => [p, PRESET[p][0], p === 'gltf' ? 'ORM, OpenGL' : p === 'unreal' ? 'ORM, DirectX' : 'Mask Map, OpenGL'])
-            .concat(m.preset ? [] : [['', 'Eigene', '']]),
+            .map((p) => [p, PRESET[p][0], isOwn(p) ? '' : p === 'gltf' ? 'ORM, OpenGL' : p === 'unreal' ? 'ORM, DirectX' : 'Mask Map, OpenGL'])
+            .concat(pre ? [] : [['', 'Angepasst', '']]),
           (p) => p && this.preset(p),
-          'Vorlage|Legt fest, welche Karte in welchem Kanal liegt.|Wähle hier dein Zielprogramm.',
+          'Vorlage|Legt fest, welche Karte in welchem Kanal liegt.|Wähle hier dein Zielprogramm oder deine eigene Vorlage.',
         ),
-      ],
+      ),
+      naming: s.tpl != null,
+      tplV: s.tpl || '',
+      tplC: (e) => this.setState({ tpl: e.target.value }),
+      tplK: (e) => {
+        if (e.key === 'Enter' && !e.isComposing) this.keepTpl();
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          this.setState({ tpl: null });
+          this.el.root.focus({ preventScroll: true });
+        }
+      },
+      tplB: cls(s.tpl != null),
+      tplI: s.tpl != null ? IC.check : IC.keep,
+      tplGo: () => (s.tpl != null ? this.keepTpl() : this.nameTpl()),
+      tplX: s.tpl == null && isOwn(pre),
+      tplXS: s.del && s.del === pre ? 'color:#f0737c' : '',
+      tplDel: () => this.dropTpl(),
       add: () => this.add(),
       ...this.wires(m, o, f, T),
       cards: m.outs.map((x) => {
@@ -2485,7 +2697,7 @@ class App {
           bad: l > 0,
           sum: r ? kb(r.size * (x.type === 'normal' && x.dir === 'both' ? 2 : 1)) : '…',
           px: r ? nf(r.W) : '',
-          fmt: FMT[x.fmt][0],
+          fmt: fmtName(x),
           icon: IC[LI[l]],
           c: LC[l],
           info: x.name + '|' + (L.find((q) => q[0] === l) || L[0]).slice(1).join('. '),
@@ -2707,6 +2919,22 @@ class App {
       ],
       px: R && !R.fail ? nf(R.W) + ' × ' + nf(R.H) : '',
       isN: o.type === 'normal',
+      bitD:
+        o.fmt === 'png' || o.fmt === 'tiff'
+          ? [
+              this.dd(
+                'bits',
+                '',
+                o.bits,
+                [
+                  [8, '8 Bit', '256 Stufen'],
+                  [16, '16 Bit', '65.536 Stufen'],
+                ],
+                (v) => this.edit({ bits: v }),
+                'Farbtiefe|16 Bit hat feine Stufen, gut für Normal und Höhe. Die Datei wird größer.|Nur PNG und TIFF können 16 Bit.',
+              ),
+            ]
+          : [],
       dirs:
         o.type === 'normal'
           ? [
@@ -2823,4 +3051,11 @@ class App {
 }
 
 window.condense = start(App, document.querySelector('#host'));
+// Ein Fehler im Programm darf nie still bleiben
+['error', 'unhandledrejection'].forEach((k) =>
+  window.addEventListener(k, (e) => {
+    const x = e.reason || e.error || e.message;
+    if (x) window.condense.say('Fehler im Programm: ' + ((x && x.message) || x), true);
+  }),
+);
 window.condense.begin().catch((e) => window.condense.say(String(e), true));

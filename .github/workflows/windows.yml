@@ -17,8 +17,11 @@ jobs:
             target
           key: win-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
-      - name: Regeln für Claude
-        run: node --test tests/claude.test.mjs
+      - name: Oberfläche ohne Fenster
+        run: |
+          npx --yes eslint@9 --config tests/eslint.config.mjs ui
+          if ($LASTEXITCODE) { exit 1 }
+          node --test tests/claude.test.mjs
       - name: Tests
         run: cargo test --release --workspace
       - name: Programm und Installer

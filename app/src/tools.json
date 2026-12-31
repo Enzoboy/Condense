@@ -30,7 +30,7 @@
               "aktion": {
                 "type": "string",
                 "enum": ["vorlage", "ausgabe", "kanal", "ausgabe_neu", "ausgabe_entfernen", "im_export", "textur", "textur_verschieben", "textur_entfernen"],
-                "description": "vorlage: vorlage, ordnet alle Kanäle neu, Format und Größe bleiben. ausgabe: ausgabe oder typ wählt die Ausgaben, dazu format, verlustfrei, qualitaet, groesse, richtung, neuer_name. kanal: ausgabe, kanal und genau eins von bedeutung, textur, wert oder leeren, dazu optional quellkanal und umkehren. Nur quellkanal oder umkehren ändert eine belegte Stelle. ausgabe_neu: name, eine leere gepackte Ausgabe, danach mit kanal füllen. ausgabe_entfernen: ausgabe. im_export: an. textur: textur, dazu art und richtung der Quelldatei, die Kanäle bleiben, wie sie sind. textur_verschieben: textur, nach. textur_entfernen: textur, die Datei selbst bleibt."
+                "description": "vorlage: vorlage, ordnet alle Kanäle neu. Bei gltf, unreal und unity bleiben Format und Größe. ausgabe: ausgabe oder typ wählt die Ausgaben, dazu format, bit, verlustfrei, qualitaet, groesse, richtung, neuer_name. kanal: ausgabe, kanal und genau eins von bedeutung, textur, wert oder leeren, dazu optional quellkanal und umkehren. Nur quellkanal oder umkehren ändert eine belegte Stelle. ausgabe_neu: name, eine leere gepackte Ausgabe, danach mit kanal füllen. ausgabe_entfernen: ausgabe. im_export: an. textur: textur, dazu art und richtung der Quelldatei, die Kanäle bleiben, wie sie sind. textur_verschieben: textur, nach. textur_entfernen: textur, die Datei selbst bleibt."
               },
               "pakete": {
                 "type": "array",
@@ -38,11 +38,12 @@
                 "items": { "type": "string" },
                 "description": "Namen der Pakete, für die der Schritt gilt, oder [\"alle\"]. Bei textur, textur_verschieben und textur_entfernen genau ein Paket."
               },
-              "vorlage": { "type": "string", "enum": ["gltf", "unreal", "unity"], "description": "gltf: ORM, OpenGL. unreal: ORM, DirectX. unity: Mask Map für HDRP, OpenGL" },
+              "vorlage": { "type": "string", "description": "gltf: ORM, OpenGL. unreal: ORM, DirectX. unity: Mask Map für HDRP, OpenGL. Oder der Name einer eigenen Vorlage des Nutzers, siehe eigene_vorlagen in pakete_lesen. Sie bringt auch Format und Größe mit." },
               "ausgabe": { "type": "string", "description": "Name der Ausgabe, zum Beispiel ORM. Pakete ohne diese Ausgabe bleiben, wie sie sind." },
               "typ": { "type": "string", "enum": ["farbe", "normal", "gepackt", "alle"], "description": "Statt ausgabe: alle Ausgaben dieses Typs" },
               "format": { "type": "string", "enum": ["png", "tiff", "tga", "webp", "jpg"], "description": "png, tiff und tga sind immer verlustfrei, jpg nie, webp kann beides. jpg hat keinen Kanal A." },
               "verlustfrei": { "type": "boolean", "description": "false allein wählt JPG, mit Kanal A WebP. Normal Maps nur mit false, wenn der Nutzer das ausdrücklich verlangt." },
+              "bit": { "type": "integer", "enum": [8, 16], "description": "Bit je Kanal. 16 geht nur mit png und tiff und ist sinnvoll für Normal Maps und Höhe aus Quellen mit 16 Bit. Die Datei wird deutlich größer." },
               "qualitaet": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Nur bei Speichern mit Verlust" },
               "groesse": { "type": "integer", "enum": [0, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384], "description": "Größte Kante in Pixeln, 0 lässt die Größe der Quelle. Condense vergrößert nie." },
               "richtung": { "type": "string", "enum": ["opengl", "directx", "beide"], "description": "Grünkanal einer Normal Map. Bei ausgabe das Ziel, beide schreibt zwei Dateien. Bei textur das Format der Quelldatei." },

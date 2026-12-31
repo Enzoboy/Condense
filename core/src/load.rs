@@ -3,9 +3,36 @@
 use image::{DynamicImage, ImageReader};
 use std::path::Path;
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum Pixels {
     U8(Vec<u8>),
     U16(Vec<u16>),
+}
+
+/// Ein gespeicherter Wert. Gerechnet wird immer mit 0 bis 255, 16 Bit nutzen die Nachkommastellen.
+pub trait Sample: Copy + Default + PartialEq + Send + Sync {
+    fn get(self) -> f32;
+    fn of(v: f32) -> Self;
+}
+impl Sample for u8 {
+    #[inline]
+    fn get(self) -> f32 {
+        self as f32
+    }
+    #[inline]
+    fn of(v: f32) -> u8 {
+        v.round() as u8
+    }
+}
+impl Sample for u16 {
+    #[inline]
+    fn get(self) -> f32 {
+        self as f32 / 257.0
+    }
+    #[inline]
+    fn of(v: f32) -> u16 {
+        (v * 257.0).round() as u16
+    }
 }
 
 pub struct Image {
@@ -52,18 +79,22 @@ impl Image {
     }
     /// Verkleinertes RGBA-Bild nur für die Anzeige
     pub fn preview(&self, max: usize) -> (usize, usize, Vec<u8>) {
-        let mut rgba = vec![0u8; self.w * self.h * 4];
+        crate::measure::shrink(&self.rgba::<u8>(), self.w, self.h, max)
+    }
+    /// Alle vier Kanäle, fehlendes Alpha ist deckend
+    pub fn rgba<T: Sample>(&self) -> Vec<T> {
+        let mut rgba = vec![T::default(); self.w * self.h * 4];
         use rayon::prelude::*;
         rgba.par_chunks_mut(self.w * 4).enumerate().for_each(|(y, o)| {
             let mut r = vec![0f32; self.w];
             for c in 0..4 {
                 self.row(y, c, &mut r);
                 for x in 0..self.w {
-                    o[x * 4 + c as usize] = r[x].round() as u8;
+                    o[x * 4 + c as usize] = T::of(r[x]);
                 }
             }
         });
-        crate::measure::shrink(&rgba, self.w, self.h, max)
+        rgba
     }
 }
 

@@ -1,14 +1,31 @@
 //! Kanäle zusammensetzen und verkleinern, Zeile für Zeile. So passen auch 16K-Texturen in den Speicher.
 
-use crate::{Image, Kind, Spec};
+use crate::{Image, Kind, Pixels, Sample, Spec};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
 pub struct Raster {
     pub w: usize,
     pub h: usize,
-    /// RGBA, 8 Bit
-    pub px: Vec<u8>,
+    /// RGBA mit 8 oder 16 Bit
+    pub px: Pixels,
+}
+
+impl Raster {
+    /// Werte mit 8 Bit für die Anzeige, höchstens `max` Pixel lang
+    pub fn view(&self, max: usize) -> (usize, usize, Vec<u8>) {
+        match &self.px {
+            Pixels::U8(v) => crate::measure::shrink(v, self.w, self.h, max),
+            Pixels::U16(v) => crate::measure::shrink(v, self.w, self.h, max),
+        }
+    }
+    pub fn part(&self, (x, y, w, h): (usize, usize, usize, usize)) -> Raster {
+        fn cut<T: Sample>(v: &[T], line: usize, (x, y, w, h): (usize, usize, usize, usize)) -> Vec<T> {
+            (y..y + h).flat_map(|r| &v[(r * line + x) * 4..(r * line + x + w) * 4]).copied().collect()
+        }
+        let a = (x, y, w, h);
+        Raster { w, h, px: match &self.px { Pixels::U8(v) => Pixels::U8(cut(v, self.w, a)), Pixels::U16(v) => Pixels::U16(cut(v, self.w, a)) } }
+    }
 }
 
 pub(crate) fn to_linear(v: f32) -> f32 {
@@ -79,6 +96,20 @@ pub fn size(spec: &Spec, src: &[&Image]) -> ((usize, usize), (usize, usize)) {
 }
 
 pub fn pack(spec: &Spec, src: &[&Image]) -> Raster {
+    let (_, (w, h)) = size(spec, src);
+    let px = if spec.deep() { Pixels::U16(rows(spec, src, 0, h)) } else { Pixels::U8(rows(spec, src, 0, h)) };
+    Raster { w, h, px }
+}
+
+/// Nur ein Ausschnitt der Ausgabe, mit genau denselben Werten wie in `pack`. Er muss in der Ausgabe liegen.
+pub fn pack_part(spec: &Spec, src: &[&Image], (x, y, w, h): (usize, usize, usize, usize)) -> Raster {
+    let (_, (full, _)) = size(spec, src);
+    let px = if spec.deep() { Pixels::U16(rows(spec, src, y, h)) } else { Pixels::U8(rows(spec, src, y, h)) };
+    Raster { w: full, h, px }.part((x, 0, w, h))
+}
+
+/// Rechnet `count` Zeilen der Ausgabe ab `first`
+fn rows<T: Sample>(spec: &Spec, src: &[&Image], first: usize, count: usize) -> Vec<T> {
     let ((w0, h0), (w, h)) = size(spec, src);
     let sources: Vec<Source> = spec
         .slots
@@ -91,14 +122,15 @@ pub fn pack(spec: &Spec, src: &[&Image]) -> Raster {
     let same = w == w0 && h == h0;
     let spans: Vec<Vec<(usize, f32)>> = if same { vec![] } else { (0..w).map(|x| span(x, w, w0).collect()) .collect() };
 
-    let mut px = vec![0u8; w * h * 4];
+    let mut px = vec![T::default(); w * count * 4];
     px.par_chunks_mut(w * 4).enumerate().for_each_init(
         || (vec![0f32; w0 * 4], vec![0f32; w * 4], Vec::new(), Vec::new()),
         |(row, sum, a, b), (y, out)| {
+            let y = y + first;
             row.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&fixed));
             if same {
                 sources.iter().for_each(|s| s.row(y, w0, h0, a, b, row));
-                out.iter_mut().zip(row.iter()).for_each(|(o, v)| *o = v.round() as u8);
+                out.iter_mut().zip(row.iter()).for_each(|(o, v)| *o = T::of(*v));
                 return;
             }
             sum.fill(0.0);
@@ -131,11 +163,11 @@ pub fn pack(spec: &Spec, src: &[&Image]) -> Raster {
                     }
                 };
                 for c in 0..3 {
-                    o[c] = v[c].round() as u8;
+                    o[c] = T::of(v[c]);
                 }
-                o[3] = p[3].round() as u8;
+                o[3] = T::of(p[3]);
             }
         },
     );
-    Raster { w, h, px }
+    px
 }

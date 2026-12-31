@@ -11,9 +11,9 @@ pub mod pack;
 pub mod write;
 
 pub use encode::{decode, encode};
-pub use load::{load, Image, Pixels};
+pub use load::{load, Image, Pixels, Sample};
 pub use measure::{measure, Measure};
-pub use pack::{pack, Raster};
+pub use pack::{pack, pack_part, Raster};
 
 use serde::{Deserialize, Serialize};
 
@@ -78,11 +78,17 @@ pub struct Spec {
     pub max: u32,
     /// Grün umdrehen, weil Quelle und Ziel verschiedene Richtungen haben
     pub flip: bool,
+    /// 16 speichert 16 Bit je Kanal, das können nur PNG und TIFF
+    #[serde(default)]
+    pub bits: u8,
 }
 
 impl Spec {
     pub fn lossy(&self) -> bool {
         self.fmt == Format::Jpg || (self.fmt == Format::Webp && !self.lossless)
+    }
+    pub fn deep(&self) -> bool {
+        self.bits == 16 && matches!(self.fmt, Format::Png | Format::Tiff)
     }
     pub fn writes_alpha(&self) -> bool {
         self.alpha && self.fmt != Format::Jpg

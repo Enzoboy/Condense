@@ -22,6 +22,10 @@ pub fn stamp(path: &Path) -> Result<(Option<SystemTime>, u64), String> {
     Ok((m.modified().ok(), m.len()))
 }
 
+pub fn text(s: &(Option<SystemTime>, u64)) -> String {
+    format!("{s:?}")
+}
+
 impl Cache {
     pub fn get(&self, path: &Path) -> Result<Arc<Image>, String> {
         let now = stamp(path)?;

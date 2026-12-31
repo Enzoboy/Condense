@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Log, plain } from '../ui/chat.js';
 import { change, details, overview } from '../ui/claude.js';
-import { ids, outputs } from '../ui/model.js';
+import { Fresh } from '../ui/frisch.js';
+import { asPreset, findPreset, ids, joinTex, ownId, outputs, preset, setOwn, withPreset, withoutTex } from '../ui/model.js';
+import { readPresets, fromFile, toFile } from '../ui/projekt.js';
 
 const T = (name, kind, x) => ({ id: 't' + ids.n++, name, kind, dir: 'gl', w: 4096, h: 4096, bits: 8, alpha: false, path: 'C:\\geheim\\' + name, stamp: '1', ...x });
 const mat = (name, kinds) => { const tex = kinds.map((k) => T(name + '_' + k + '.png', k)); return { id: 'm' + ids.n++, name, src: '', tex, preset: 'gltf', on: true, outs: outputs(tex, 'gltf') }; };
@@ -109,4 +111,55 @@ test('Verlauf aus der Ausgabe von Claude Code', () => {
   l.ask('x'); say({ type: 'result', is_error: true, errors: ['No conversation found with session ID: 1'] });
   assert.equal(l.session, '');
   assert.equal(plain('## Titel\n- **eins** `zwei`\n  * drei\n'), 'Titel\n• eins zwei\n  • drei');
+});
+test('16 Bit', () => {
+  const tex = [T('a_n.png', 'normal', { bits: 16 }), T('a_ao.png', 'ao', { bits: 16 }), T('a_h.png', 'height', { bits: 16 })], o = outputs(tex, 'gltf');
+  assert.deepEqual(o.map((x) => x.bits), [8, 16, 8]);
+  const s = { mats: [{ id: 'm', name: 'a', src: '', tex, preset: 'gltf', on: true, outs: o }], cur: 0, out: o[2].id };
+  assert.equal(out(go(s, { aktion: 'kanal', pakete: ['a'], ausgabe: 'ORM', kanal: 'B', textur: 'a_h.png' }), 'a', 'ORM').bits, 16);
+  const q = go(s, { aktion: 'ausgabe', pakete: ['a'], ausgabe: 'ORM', format: 'tiff', bit: 16 });
+  assert.equal(q.text, 'ORM: TIFF, 16 Bit');
+  assert.equal(details(q, 'a', R).ausgaben[2].bit, 16);
+  no(s, { aktion: 'ausgabe', pakete: ['a'], ausgabe: 'ORM', format: 'tga', bit: 16 }, /nur mit png und tiff/);
+  no(s, { aktion: 'ausgabe', pakete: ['a'], ausgabe: 'BaseColor', bit: 16 }, /nur mit png und tiff/);
+  const d = JSON.parse(JSON.stringify(toFile({ ...q, all: true })));
+  assert.deepEqual(fromFile(d, new Map()).mats[0].outs.map((x) => x.bits), [8, 16, 16]);
+});
+test('eigene Vorlagen', () => {
+  let s = go(state(), { aktion: 'kanal', pakete: ['Mauer'], ausgabe: 'ORM', kanal: 'R', bedeutung: 'smooth' }, { aktion: 'ausgabe', pakete: ['Mauer'], ausgabe: 'ORM', format: 'tga', groesse: 1024, neuer_name: 'Spiel' });
+  const list = JSON.parse(JSON.stringify([{ name: 'Mein Spiel', outs: asPreset(s.mats[0]) }]));
+  setOwn(readPresets(list));
+  assert.equal(findPreset('mein spiel'), ownId('Mein Spiel'));
+  s = go(s, { aktion: 'vorlage', pakete: ['alle'], vorlage: 'Mein Spiel' });
+  assert.deepEqual(overview(s, R).eigene_vorlagen, ['Mein Spiel']);
+  const k = s.mats[1], o = k.outs[2]; // Kiste hat Gloss statt Roughness und keine AO
+  assert.deepEqual([o.name, o.fmt, o.max, o.slots[0].tex, o.slots[0].inv, o.slots[1].inv, o.slots[2].tex], ['Spiel', 'tga', 1024, k.tex[2].id, false, true, k.tex[3].id]);
+  assert.ok(s.mats.every((m) => preset(m) === ownId('Mein Spiel')));
+  assert.equal(preset(go(s, { aktion: 'ausgabe', pakete: ['Kiste'], ausgabe: 'Spiel', groesse: 512 }).mats[1]), '');
+  assert.equal(preset(joinTex(withoutTex(k, k.tex[2].id), [k.tex[2]])), ownId('Mein Spiel'));
+  const back = fromFile(JSON.parse(JSON.stringify(toFile({ ...s, all: true }))), new Map());
+  assert.equal(preset(back.mats[1]), ownId('Mein Spiel'));
+  setOwn([]); // gelöscht: Das Paket bleibt, wie es ist
+  assert.equal(preset(k), '');
+  assert.equal(joinTex(k, []).outs[2].name, 'Spiel');
+  no(s, { aktion: 'vorlage', pakete: ['alle'], vorlage: 'Mein Spiel' }, /gibt es nicht/);
+  assert.equal(withPreset(k, 'unreal').outs[1].dir, 'dx');
+  assert.deepEqual(readPresets([null, { name: 'x' }, { name: 'y', outs: [null] }, 5]), []);
+});
+test('geänderte Dateien', async () => {
+  const s = state(), f = new Fresh(), tex = s.mats.flatMap((m) => m.tex), p = tex[0].path, disk = new Map(tex.map((t) => [t.path, t.stamp]));
+  let bad = false, opens = 0;
+  const kern = { stamps: async (l) => l.map((x) => disk.get(x) ?? null), open: async (x) => { opens++; if (bad) throw 'halb'; return { name: x.split('\\').pop(), stamp: disk.get(x), w: 8, h: 8 }; } };
+  const look = () => f.look(tex, kern);
+  assert.equal((await look()).size + (await look()).size, 0);
+  disk.set(p, '2'); assert.equal((await look()).size, 0); // das andere Programm schreibt vielleicht noch
+  const by = await look(); assert.deepEqual([...by.keys()], [p]);
+  const { put, names } = f.apply(by), old = s.mats, now = put(old);
+  assert.equal(put(old), now); assert.equal(now[1], old[1]); assert.equal(now[0].tex[0].w, 8); assert.equal(now[0].tex[0].id, old[0].tex[0].id); assert.deepEqual([...names], ['Mauer_color.png']);
+  const other = [{ ...old[0], on: false }]; assert.equal(put(other)[0].tex[0], now[0].tex[0]);
+  bad = true; opens = 0; disk.set(p, '3'); await look();
+  for (let i = 0; i < 3; i++) assert.equal((await look()).size, 0);
+  await assert.rejects(look(), /nicht lesbar: halb/); await look(); assert.equal(opens, 4);
+  bad = false; disk.delete(p); for (let i = 0; i < 3; i++) assert.equal((await look()).size, 0);
+  assert.equal((await look()).get(p), null);
 });

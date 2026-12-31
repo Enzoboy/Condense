@@ -63,6 +63,42 @@ try {
   same('ORM: AO, Roughness und Metallic liegen auf R, G und B', read('Wand_ORM.tga'), (x, y) => [ao(x, y), rough(x, y), metal(x, y)]);
   same('Normal OpenGL ist unverändert', read('Wand_Normal_GL.tga'), nrm);
   same('Normal DirectX hat ein gedrehtes Grün', read('Wand_Normal_DX.tga'), (x, y) => { const [r, g, b] = nrm(x, y); return [r, 255 - g, b]; });
+  // Vorlagen: feste und eigene, dann mit 16 Bit exportieren
+  await page.evaluate(() => { const c = window.condense; c.preset('unreal'); c.setState({ out: c.m().outs[2].id }); c.edit({ fmt: 'png', bits: 16 }); });
+  await page.getByRole('button', { name: 'Vorlage speichern' }).click();
+  await page.waitForTimeout(200);
+  await page.keyboard.type('Mein Spiel');
+  await page.screenshot({ path: path.join(work, '3b-vorlage.png') });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => /Mein Spiel gespeichert/.test(window.condense.state.msg));
+  if (!fs.readFileSync(path.join(process.env.LOCALAPPDATA, 'de.alchemist.condense', 'vorlagen.json'), 'utf8').includes('Mein Spiel')) throw new Error('Vorlage liegt nicht auf der Festplatte');
+  await page.evaluate(() => { const c = window.condense; c.preset('gltf'); c.preset('eigen:Mein Spiel'); return c.write([c.m()]); });
+  const deep = fs.readFileSync(path.join(out, 'Wand', 'Wand_ORM.png'));
+  if (deep[24] !== 16) throw new Error('PNG hat ' + deep[24] + ' Bit');
+  console.log('ok  Eigene Vorlage und PNG mit 16 Bit');
+  // Ein anderes Programm ändert eine Textur
+  tga('Wand_AO.tga', gray((x, y) => 255 - ao(x, y)), true);
+  await page.waitForFunction(() => /Wand_AO.tga neu geladen/.test(window.condense.state.msg));
+  await page.waitForFunction(ready);
+  await page.evaluate(() => { const c = window.condense; c.edit({ fmt: 'tga' }); return c.write([c.m()]); });
+  same('Geänderte AO ist im Export', read('Wand_ORM.tga'), (x, y) => [255 - ao(x, y), rough(x, y), metal(x, y)]);
+  // Volle Auflösung im 2D-Bild, danach geht die große Textur wieder aus dem Projekt
+  const G = 2560, big = Buffer.alloc(18 + G * G * 3); big[2] = 2; big.writeUInt16LE(G, 12); big.writeUInt16LE(G, 14); big[16] = 24; big[17] = 0x20;
+  for (let i = 0; i < G * G * 3; i++) big[18 + i] = (Math.floor(i / 3) * 37 + (i % 3) * 80) & 255;
+  fs.mkdirSync(path.join(work, 'gross')); fs.writeFileSync(path.join(work, 'gross', 'Gross_BaseColor.tga'), big);
+  await page.evaluate((p) => window.condense.load([p]), path.join(work, 'gross'));
+  await page.evaluate(() => { const c = window.condense; c.setState({ out: c.m().outs[0].id }); c.state.all = false; c.edit({ fmt: 'png', less: true, max: 0 }); c.state.all = true; c.setState({ view: 3, mode: 1 }); });
+  await page.waitForFunction(ready);
+  await page.evaluate(() => window.condense.down({ key: '0', target: window.condense.el.root, preventDefault() {} }));
+  await page.waitForFunction(() => { const f = window.condense.tiles.slots.f; return f && f.tile && f.tile.k === 1 && !f.busy; });
+  const t = await page.evaluate(() => { const q = window.condense.tiles.slots.f.tile; return { x: q.x, y: q.y, w: q.w, d: Array.from(q.d.subarray(0, 400)) }; });
+  for (let i = 0; i < 100; i++) { const b = 18 + (t.y * G + t.x + i) * 3; if (t.d[i * 4] !== big[b + 2] || t.d[i * 4 + 2] !== big[b]) throw new Error('Ausschnitt ist nicht genau'); }
+  await page.screenshot({ path: path.join(work, '3c-voll.png') });
+  console.log('ok  Das 2D-Bild zeigt jeden Pixel');
+  await page.evaluate(() => { const c = window.condense; c.setState({ tx: c.m().tex[0].id }); c.drop(); c.setState({ view: 0 }); });
+  await page.waitForFunction(() => window.condense.state.mats.length === 1);
+  await page.evaluate(() => { const c = window.condense; c.setState({ mats: c.state.mats.map((m) => ({ ...m, outs: m.outs.map((o) => ({ ...o, fmt: 'tga', less: true, max: 0, dir: 'both' })) })) }); });
+  await page.waitForFunction(ready);
   // Projekt speichern, Ordner umbenennen, mit der Projektdatei starten
   await page.evaluate((f) => { window.condense.file = f; return window.condense.saveProject(); }, path.join(work, 'quellen', 'Haus.condense'));
   const want = await page.evaluate(state);

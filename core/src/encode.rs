@@ -1,24 +1,39 @@
-//! Speichern und wieder lesen. Alle Formate schreiben 8 Bit je Kanal, ohne die Werte anzutasten.
+//! Speichern und wieder lesen. PNG und TIFF können 16 Bit je Kanal, die anderen Formate 8. Die Werte bleiben, wie sie sind.
 
-use crate::{load, Format, Image, Kind, Raster, Spec};
+use crate::{load, Format, Image, Kind, Pixels, Raster, Spec};
 use rayon::prelude::*;
 use std::io::{Cursor, Write};
 
-/// RGB ohne Alpha oder RGBA, je nach Ausgabe
-fn packed(r: &Raster, alpha: bool) -> Vec<u8> {
-    if alpha {
-        return r.px.clone();
+/// Bytes je Kanal in der Datei
+fn wide(r: &Raster) -> usize {
+    if matches!(r.px, Pixels::U16(_)) { 2 } else { 1 }
+}
+
+/// RGB ohne Alpha oder RGBA als Bytes. `big`: das hohe Byte zuerst, so will es PNG.
+fn packed(r: &Raster, alpha: bool, big: bool) -> Vec<u8> {
+    let n = if alpha { 4 } else { 3 };
+    let mut out = vec![0u8; r.w * r.h * n * wide(r)];
+    match &r.px {
+        Pixels::U8(v) => out.par_chunks_mut(r.w * n).zip(v.par_chunks(r.w * 4)).for_each(|(o, p)| {
+            o.chunks_exact_mut(n).zip(p.chunks_exact(4)).for_each(|(o, p)| o.copy_from_slice(&p[..n]))
+        }),
+        Pixels::U16(v) => out.par_chunks_mut(r.w * n * 2).zip(v.par_chunks(r.w * 4)).for_each(|(o, p)| {
+            for (o, p) in o.chunks_exact_mut(n * 2).zip(p.chunks_exact(4)) {
+                for (o, v) in o.chunks_exact_mut(2).zip(p) {
+                    o.copy_from_slice(&if big { v.to_be_bytes() } else { v.to_le_bytes() });
+                }
+            }
+        }),
     }
-    let mut out = vec![0u8; r.w * r.h * 3];
-    out.par_chunks_mut(r.w * 3).zip(r.px.par_chunks(r.w * 4)).for_each(|(o, p)| {
-        o.chunks_exact_mut(3).zip(p.chunks_exact(4)).for_each(|(o, p)| o.copy_from_slice(&p[..3]))
-    });
     out
 }
 
 pub fn encode(spec: &Spec, r: &Raster) -> Result<Vec<u8>, String> {
     let alpha = spec.writes_alpha();
-    let px = packed(r, alpha);
+    if spec.deep() != (wide(r) == 2) {
+        return Err("Die Farbtiefe passt nicht zum Format.".into());
+    }
+    let px = packed(r, alpha, spec.fmt == Format::Png);
     match spec.fmt {
         Format::Png => png(spec, r, &px, alpha),
         Format::Tiff => tiff(r, &px, alpha),
@@ -40,8 +55,8 @@ pub fn decode(fmt: Format, data: &[u8]) -> Result<Raster, String> {
     let mut rd = image::ImageReader::with_format(Cursor::new(data), f);
     rd.no_limits();
     let im: Image = load::from_dynamic(rd.decode().map_err(|e| format!("Prüfung fehlgeschlagen: {e}"))?)?;
-    let (w, h, px) = im.preview(usize::MAX);
-    Ok(Raster { w, h, px })
+    let px = if im.bits() == 16 { Pixels::U16(im.rgba()) } else { Pixels::U8(im.rgba()) };
+    Ok(Raster { w: im.w, h: im.h, px })
 }
 
 /// Filter je Zeile: der mit der kleinsten Summe gewinnt, so rät es die PNG-Norm
@@ -77,7 +92,7 @@ fn filter(prev: Option<&[u8]>, cur: &[u8], n: usize, tmp: &mut [Vec<u8>; 5], out
 /// PNG in Streifen, die gleichzeitig gepackt werden. Zusammen ergeben sie einen normalen Datenstrom.
 fn png(spec: &Spec, r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
     use flate2::{Compress, Compression, FlushCompress};
-    let n = if alpha { 4 } else { 3 };
+    let n = if alpha { 4 } else { 3 } * wide(r);
     let line = r.w * n;
     let rows = (4 * 1024 * 1024 / line).clamp(16, 512);
     let count = r.h.div_ceil(rows);
@@ -111,7 +126,7 @@ fn png(spec: &Spec, r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, Strin
     let mut head = Vec::new();
     head.extend_from_slice(&(r.w as u32).to_be_bytes());
     head.extend_from_slice(&(r.h as u32).to_be_bytes());
-    head.extend_from_slice(&[8, if alpha { 6 } else { 2 }, 0, 0, 0]);
+    head.extend_from_slice(&[8 * wide(r) as u8, if alpha { 6 } else { 2 }, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &[&head]);
     if spec.kind == Kind::Color {
         chunk(&mut out, b"sRGB", &[&[0]]); // Zahlenwerte bekommen keine Farbangabe
@@ -188,15 +203,25 @@ fn tga(r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
 /// TIFF mit Deflate und Zeilenprädiktor. Alpha ist als eigenständiger Kanal markiert, nicht vormultipliziert.
 fn tiff(r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
     let n = if alpha { 4 } else { 3 };
-    let line = r.w * n;
+    let deep = wide(r) == 2;
+    let line = r.w * n * wide(r);
     let rows = 256.min(r.h); // Streifen lassen sich gleichzeitig packen
     let strips: Vec<Vec<u8>> = px
         .par_chunks(line * rows)
         .map(|s| {
             let mut d = s.to_vec();
             for l in d.chunks_exact_mut(line) {
-                for i in (n..line).rev() {
-                    l[i] = l[i].wrapping_sub(l[i - n]);
+                if deep {
+                    // Der Unterschied zählt je Wert, nicht je Byte
+                    let at = |l: &[u8], i: usize| u16::from_le_bytes([l[i * 2], l[i * 2 + 1]]);
+                    for i in (n..line / 2).rev() {
+                        let v = at(l, i).wrapping_sub(at(l, i - n));
+                        l[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+                    }
+                } else {
+                    for i in (n..line).rev() {
+                        l[i] = l[i].wrapping_sub(l[i - n]);
+                    }
                 }
             }
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
@@ -220,7 +245,7 @@ fn tiff(r: &Raster, px: &[u8], alpha: bool) -> Result<Vec<u8>, String> {
     }
     let shorts = |out: &mut Vec<u8>, v: &[u16]| { let p = out.len() as u32; v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes())); p };
     let longs = |out: &mut Vec<u8>, v: &[u32]| { if v.len() == 1 { return v[0]; } let p = out.len() as u32; v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes())); p };
-    let bits = shorts(&mut out, &[8, 8, 8, 8][..n]);
+    let bits = shorts(&mut out, &[8 * wide(r) as u16; 4][..n]);
     let count = strips.len() as u32;
     let offs = longs(&mut out, &at);
     let lens = longs(&mut out, &strips.iter().map(|s| s.len() as u32).collect::<Vec<_>>());
