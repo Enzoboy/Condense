@@ -72,7 +72,7 @@ try {
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => /Mein Spiel gespeichert/.test(window.condense.state.msg));
   if (!fs.readFileSync(path.join(process.env.LOCALAPPDATA, 'de.alchemist.condense', 'vorlagen.json'), 'utf8').includes('Mein Spiel')) throw new Error('Vorlage liegt nicht auf der Festplatte');
-  await page.evaluate(() => { const c = window.condense; c.preset('gltf'); c.preset('eigen:Mein Spiel'); return c.write([c.m()]); });
+  await page.evaluate(() => { const c = window.condense; c.preset('gltf'); c.preset('eigen:Mein Spiel'); return c.write([c.m()], 99); });
   const deep = fs.readFileSync(path.join(out, 'Wand', 'Wand_ORM.png'));
   if (deep[24] !== 16) throw new Error('PNG hat ' + deep[24] + ' Bit');
   console.log('ok  Eigene Vorlage und PNG mit 16 Bit');
@@ -80,7 +80,7 @@ try {
   tga('Wand_AO.tga', gray((x, y) => 255 - ao(x, y)), true);
   await page.waitForFunction(() => /Wand_AO.tga neu geladen/.test(window.condense.state.msg));
   await page.waitForFunction(ready);
-  await page.evaluate(() => { const c = window.condense; c.edit({ fmt: 'tga' }); return c.write([c.m()]); });
+  await page.evaluate(() => { const c = window.condense; c.edit({ fmt: 'tga' }); return c.write([c.m()], 99); });
   same('Geänderte AO ist im Export', read('Wand_ORM.tga'), (x, y) => [255 - ao(x, y), rough(x, y), metal(x, y)]);
   // Volle Auflösung im 2D-Bild, danach geht die große Textur wieder aus dem Projekt
   const G = 2560, big = Buffer.alloc(18 + G * G * 3); big[2] = 2; big.writeUInt16LE(G, 12); big.writeUInt16LE(G, 14); big[16] = 24; big[17] = 0x20;

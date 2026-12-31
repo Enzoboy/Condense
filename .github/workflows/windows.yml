@@ -43,7 +43,7 @@ jobs:
   pruefen:
     needs: bauen
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
