@@ -14,7 +14,7 @@
 <template id="app">
 <div class="cd" ref="{{ref.root}}" tabindex="-1" onKeyDown="{{key}}" onKeyUp="{{keyUp}}" onMouseOver="{{over}}" onClick="{{click}}" style="position:relative;zoom:{{zoom}};height:{{vh}};min-height:520px;min-width:1180px;box-sizing:border-box;display:grid;grid-template-rows:57px minmax(0,1fr) 55px;background:#222222;color:#e9e9e9;font:12.5px/1.35 Bahnschrift,Inter,sans-serif;outline:none;user-select:none;overflow:hidden">
 <header class="big" style="display:flex;align-items:center;gap:7px;padding:0 13px">
-<svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true" style="color:#35b5a6;stroke-width:2"><path d="M3 5h22M6.500 11h15M10 17h8"></path><path d="M11.500 22h5v3h-5z" fill="#35b5a6"></path></svg>
+<svg width="30" height="30" viewBox="0 0 48 48" aria-hidden="true" style="color:#e9e9e9;stroke-width:4"><path d="M6 15V9q0-3 3-3h6M33 6h6q3 0 3 3v6M42 33v6q0 3-3 3h-6M15 42H9q-3 0-3-3v-6"></path><rect x="16.500" y="16.500" width="15" height="15" rx="3" fill="#e8505b" stroke="none"></rect></svg>
 <h1 style="margin:0 0 0 5px;font-size:19px;font-weight:600;letter-spacing:-.1px">Condense</h1><span style="font-size:11px;color:#a0a0a0;padding-top:5px">0.4</span>
 <div style="width:1px;height:18px;background:#595959;margin:0 9px"></div>
 <sc-for list="{{lays}}" as="l"><button class="{{l.cls}}" data-info="{{l.info}}" onClick="{{l.go}}"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="{{l.icon}}"></path></svg></button></sc-for>
