@@ -1,4 +1,4 @@
-// ---------- Symbole, Raster 24, übernommen aus Maskenstudio und Fission ----------
+// ---------- Symbole, Raster 24, übernommen aus Matter und Fission ----------
 export const IC = {
   folder: 'M3 6.5h6.7l2 2.4H21v10.3H3z',
   keep: 'M7 4h10a1 1 0 0 1 1 1v15l-6-4.500L6 20V5a1 1 0 0 1 1-1z',
