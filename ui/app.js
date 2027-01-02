@@ -154,7 +154,7 @@ class App {
   } // vor dem ersten Laden // sofort gültig, auch bei mehreren Aufrufen nacheinander
   zoomOf() {
     return Math.round(clamp((typeof innerWidth === 'number' ? innerWidth : 1600) / 1600, 0.88, 1) * 100) / 100;
-  } // 1600 breit wie Maskenstudio, darunter rückt alles gemeinsam zusammen
+  } // 1600 breit wie Matter, darunter rückt alles gemeinsam zusammen
   memo(k, f) {
     if (!this.C.has(k)) {
       if (this.C.size > 220) this.C.delete(this.C.keys().next().value);
