@@ -3111,7 +3111,7 @@ class App {
             [16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64].map((v) => [
               v,
               v >= 1024 ? v / 1024 + 'K' : '' + v,
-              kb(vram(dims(m, { ...o, max: v }))),
+              v < Math.max(...dims(m, { ...o, max: 0 })) ? kb(vram(dims(m, { ...o, max: v }))) : '',
             ]),
           ),
           (v) => this.edit({ max: v }),
