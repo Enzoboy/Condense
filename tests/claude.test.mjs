@@ -4,7 +4,9 @@ import test from 'node:test';
 import { Log, plain } from '../ui/chat.js';
 import { change, details, overview } from '../ui/claude.js';
 import { Fresh } from '../ui/frisch.js';
-import { asPreset, findPreset, ids, joinTex, ownId, outputs, preset, setOwn, withPreset, withoutTex } from '../ui/model.js';
+import { asPreset, dims, fileName, findPreset, relink, vram, ids, joinTex, ownId, outputs, preset, setOwn, withPreset, withoutTex } from '../ui/model.js';
+import { guess, packName } from '../ui/namen.js';
+import { accept, findings, repair } from '../ui/pruefung.js';
 import { readPresets, fromFile, toFile } from '../ui/projekt.js';
 
 const T = (name, kind, x) => ({ id: 't' + ids.n++, name, kind, dir: 'gl', w: 4096, h: 4096, bits: 8, alpha: false, path: 'C:\\geheim\\' + name, stamp: '1', ...x });
@@ -162,4 +164,56 @@ test('geänderte Dateien', async () => {
   await assert.rejects(look(), /nicht lesbar: halb/); await look(); assert.equal(opens, 4);
   bad = false; disk.delete(p); for (let i = 0; i < 3; i++) assert.equal((await look()).size, 0);
   assert.equal((await look()).get(p), null);
+});
+const LOOK = { min: [0, 0, 0, 255], max: [200, 200, 200, 255], mean: [90, 90, 90, 255], gray: 1, unit: 0, green: 0, dark: 0, bright: 0, need: 4096, fake16: false };
+const flat = (f) => ({ w: 64, h: 64, d: Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => (i % 4 === 3 ? 255 : f((i >> 2) % 64, i >> 8))) });
+const seen = (name, kind, look, x) => T(name, kind, { look: { ...LOOK, ...look }, pv: flat(() => 9), ...x });
+const pack = (tex, p = 'gltf') => ({ id: 'm' + ids.n++, name: 'A', src: '', tex, preset: p, on: true, outs: outputs(tex, p, 'A') });
+const types = (m) => findings(m).map((x) => x.type).sort().join();
+const NRM = { gray: 0, unit: 1, mean: [127, 127, 240, 255], green: 0.9 };
+test('gepackte Texturen erkennen und zerlegen', () => {
+  assert.deepEqual(['Wand_ORM.png', 'Wand_ARM.tga', 'Wand_rma.png', 'Lantern_roughnessMetallic.png', 'Corset_occlusionRoughnessMetallic.png', 'Tor_MaskMap.png', 'Tor_Mask_Map.png', 'Tor_MetallicSmoothness.tif', 'Tor_Mask.png', 'Form_2K.png', 'WallORM.png', 'Storm.png'].map((f) => guess(f) + ' ' + packName(f, 'x')),
+    ['orm Wand', 'orm Wand', 'rma Wand', 'mr Lantern', 'orm Corset', 'mask Tor', 'mask Tor', 'ms Tor', 'other Tor', 'other Form', 'orm Wall', 'other Storm']);
+  const mm = T('A_MaskMap.png', 'mask'), L = (m) => m.outs.find((o) => o.type === 'pack').slots.map((y) => y.tex ? 'RGBA'[y.ch] + (y.inv ? '!' : '') : y.val);
+  assert.deepEqual(L(pack([mm], 'unreal')), ['G', 'A!', 'R', 255]); // Unity nach Unreal
+  assert.deepEqual(L(pack([mm], 'unity')), ['R', 'G', 'B', 'A']); // Detailmaske bleibt
+  assert.deepEqual(L(pack([T('A_ORM.png', 'orm')], 'unity')), ['B', 'R', 0, 'G!']);
+  const ao = T('A_AO.png', 'ao'), e = pack([mm, ao], 'einzeln');
+  assert.deepEqual(e.outs.map((o) => o.name), ['AO', 'Roughness', 'Metallic']);
+  assert.equal(e.outs[0].slots[0].tex, ao.id); // eine eigene Datei geht vor
+  assert.deepEqual(L({ outs: [e.outs[1]] }), ['A!', 'A!', 'A!', 255]);
+  assert.deepEqual(joinTex(e, [T('A_Normal.png', 'normal')]).outs.map((o) => o.name), ['AO', 'Roughness', 'Metallic', 'Normal']);
+  setOwn([{ name: 'V', outs: asPreset(pack([mm], 'unreal')), pat: 'T_{paket}' }]); // Vorlage aus einer gepackten Textur gilt auch für einzelne
+  assert.deepEqual(L(pack([T('a_r.png', 'rough'), ao], ownId('V'))), ['R', 'R', 0, 255]);
+  assert.deepEqual(L(pack([T('A_ORM.png', 'orm')], ownId('V'))), ['R', 'G', 'B', 255]);
+  setOwn([]);
+});
+test('Dateinamen und Speicher', () => {
+  const m = pack([T('A_n.png', 'normal'), T('A_ORM.png', 'orm')]), n = m.outs[1], o = m.outs[2], name = (pat, o, d = 'gl') => fileName({ ...m, pat }, o, d);
+  assert.deepEqual([name('', o), name('T_{paket}_{ausgabe}', o), name('{ausgabe}-{Größe}', { ...o, max: 512 }), name('{paket}_{ausgabe}_{richtung}', o), name('{paket}_{ausgabe}_{richtung}', { ...n, dir: 'both' }, 'dx'), name('', { ...n, dir: 'both' }, 'dx'), name('{paket}_{x}', o)],
+    ['A_ORM', 'T_A_ORM', 'ORM-512', 'A_ORM', 'A_Normal_DX', 'A_Normal_DX', 'A_{x}']);
+  assert.deepEqual(dims(m, { ...o, max: 1024 }), [1024, 1024]);
+  assert.equal(vram([4, 4]), 16 * 3); assert.equal(Math.round(vram([4096, 4096]) / 1048576 * 10), 213);
+  const s = { mats: [m], cur: 0, out: o.id }, q = go(s, { aktion: 'dateiname', pakete: ['alle'], muster: 'T_{paket}_{ausgabe}' });
+  assert.equal(details(q, 'A', R).ausgaben[2].datei, 'T_A_ORM.png');
+  no(s, { aktion: 'dateiname', pakete: ['alle'], muster: 'X' }, /braucht \{ausgabe\}/);
+  assert.equal(fromFile(JSON.parse(JSON.stringify(toFile({ ...q, all: true }))), new Map()).mats[0].pat, 'T_{paket}_{ausgabe}');
+});
+test('Prüfung', () => {
+  let m = pack([seen('A_n.png', 'normal', { ...NRM, green: -0.9 })]);
+  assert.equal(types(m), 'richtung'); assert.equal(findings(m)[0].sure, false);
+  const f = repair(m, 'richtung:A_n.png'); assert.equal(f.tex[0].dir, 'dx'); assert.equal(types(f), ''); assert.equal(types(accept(m, 'richtung:A_n.png')), '');
+  assert.equal(types(pack([seen('A_n.png', 'normal', { ...NRM, green: -0.23 })])), ''); // unklar: nichts behaupten
+  assert.equal(types(pack([seen('A_n.jpg', 'normal', NRM)])), 'jpg');
+  m = pack([seen('A_ao.png', 'ao', NRM)]); // falsch benannt: Typ ändern belegt die Kanäle neu
+  assert.equal(types(m), 'normal'); m = repair(m, 'normal:A_ao.png'); assert.equal(m.outs[1].slots[0].tex, m.tex[0].id); assert.equal(m.outs[2].slots[0].tex, null);
+  m = repair(pack([seen('A_ao.png', 'ao', { max: [0, 0, 0, 255], min: [0, 0, 0, 255], need: 0 })]), 'schwarz:A_ao.png'); assert.equal(m.outs[2].slots[0].val, 255);
+  const cave = (x, y) => (x + y) % 32 * 8, inv = (x, y) => 255 - cave(x, y), ro = (pv) => pack([seen('A_ao.png', 'ao', {}, { pv: flat(cave) }), seen('A_r.png', 'rough', {}, { pv: flat(pv) })]);
+  assert.equal(types(ro(inv)), ''); assert.equal(types(ro(cave)), 'glanz');
+  m = ro(cave); const g = repair(m, 'glanz:A_r.png'); assert.equal(g.tex[1].kind, 'gloss'); assert.equal(g.outs[2].slots[1].inv, true); assert.equal(types(g), '');
+  m = pack([seen('A_ORM.png', 'orm', { need: 1024, gray: 0 })]); assert.equal(types(m), 'detail'); m = repair(m, 'detail:ORM'); assert.equal(m.outs[2].max, 1024); assert.equal(types(m), '');
+  assert.equal(types(pack([seen('A_ao.png', 'ao', { need: 1024 }), seen('A_r.png', 'rough', {})])), ''); // eine feine Quelle genügt
+  m = pack([seen('A_n.png', 'normal', { ...NRM, fake16: true }, { bits: 16, w: 1000 })]); assert.equal(types(m), 'bit,zweier'); assert.equal(repair(m, 'bit:A_n.png').outs[1].bits, 8);
+  const d = details({ mats: [m], cur: 0, out: m.outs[0].id }, 'A', R); assert.match(d.funde[0], /^A_n.png: Keine Zweierpotenz\. 1000/);
+  assert.deepEqual(fromFile(JSON.parse(JSON.stringify(toFile({ mats: [accept(m, 'bit:A_n.png')], all: true }))), new Map()).mats[0].okay, ['bit:A_n.png']);
 });

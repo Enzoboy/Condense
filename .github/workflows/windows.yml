@@ -64,8 +64,14 @@ jobs:
           if (-not (Test-Path $e)) { throw "Nicht installiert: $e" }
           $k = (Get-ItemProperty 'HKCU:\Software\Classes\.condense').'(default)'
           (Get-ItemProperty "HKCU:\Software\Classes\$k\shell\open\command").'(default)'
+          $menu = 'HKCU:\Software\Classes\Directory\shell\Condense', 'HKCU:\Software\Classes\Directory\Background\shell\Condense'
+          foreach ($m in $menu) {
+            $c = (Get-ItemProperty "$m\command").'(default)'; $c
+            if ($c -ne "`"$e`" `"%V`"") { throw "Rechtsklick ist falsch: $c" }
+          }
           Start-Process "$env:LOCALAPPDATA\Condense\uninstall.exe" -ArgumentList '/S' -Wait; Start-Sleep 3
           if (Test-Path $e) { throw 'Nicht entfernt' }
+          foreach ($m in $menu) { if (Test-Path $m) { throw "Nicht entfernt: $m" } }
       - name: Bildschirm bei einem Fehler
         if: failure()
         run: |

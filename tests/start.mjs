@@ -18,7 +18,8 @@ const tga = (name, f, up) => { // unkomprimiert, 24 Bit. `up`: erste Zeile unten
   fs.writeFileSync(path.join(src, name), b);
 };
 const ao = (x, y) => (x * 7 + y * 3) & 255, rough = (x, y) => (x ^ y) & 255, metal = (x, y) => (y * 5) & 255, gray = (f) => (x, y) => Array(3).fill(f(x, y));
-const nrm = (x, y) => { const v = [Math.sin(x * 0.1) * 0.5, Math.cos(y * 0.13) * 0.5, 1], l = Math.hypot(...v); return v.map((a) => Math.round((a / l + 1) * 127.5)); };
+// Normal Map in OpenGL aus der Höhe sin(x) * cos(y)
+const nrm = (x, y) => { const v = [-Math.cos(x * 0.1) * Math.cos(y * 0.13) * 0.5, -Math.sin(x * 0.1) * Math.sin(y * 0.13) * 0.65, 1], l = Math.hypot(...v); return v.map((a) => Math.round((a / l + 1) * 127.5)); };
 tga('Wand_AO.tga', gray(ao), true);
 tga('Wand_Roughness.tga', gray(rough));
 tga('Wand_Metallic.tga', gray(metal));
@@ -43,9 +44,8 @@ async function start(...args) {
 const state = () => { const s = window.condense.state; return JSON.stringify([s.all, s.tree, s.mats.map((m) => [m.name, m.on, m.tex.map((t) => [t.name, t.kind, t.dir, !!t.fehlt, t.w]), m.outs.map((o) => [o.name, o.fmt, o.less, o.max, o.dir, o.slots.map((y) => [m.tex.findIndex((t) => t.id === y.tex), y.ch, !!y.inv, y.val])])])]); };
 let code = 1;
 try {
-  let page = await start();
+  let page = await start(path.dirname(src)); // so startet der Rechtsklick im Explorer
   await page.screenshot({ path: path.join(work, '1-start.png') });
-  await page.evaluate((p) => window.condense.load([p]), path.dirname(src));
   const ready = () => { const c = window.condense; return !c.on && !c.state.mats[0].leer && c.state.mats.every((m) => m.outs.every((o) => c.last[o.id] && c.last[o.id].k === c.key(m, o))); };
   await page.waitForFunction(ready);
   await page.evaluate(() => { const c = window.condense; c.setState({ mats: c.state.mats.map((m) => ({ ...m, outs: m.outs.map((o) => ({ ...o, fmt: 'tga', less: true, dir: 'both' })) })) }); });
@@ -82,6 +82,24 @@ try {
   await page.waitForFunction(ready);
   await page.evaluate(() => { const c = window.condense; c.edit({ fmt: 'tga' }); return c.write([c.m()], 99); });
   same('Geänderte AO ist im Export', read('Wand_ORM.tga'), (x, y) => [255 - ao(x, y), rough(x, y), metal(x, y)]);
+  // Live-Export: Dieselbe Textur ändert sich noch einmal, die Datei folgt von selbst
+  await page.evaluate(() => { window.condense.pattern('T_{paket}_{ausgabe}'); return window.condense.goLive(); });
+  const live = path.join(out, 'Wand', 'T_Wand_ORM.tga');
+  for (let i = 0; !fs.existsSync(live); i++) { if (i > 60) throw new Error('Live-Export schreibt nicht'); await sleep(250); }
+  await page.waitForFunction(() => window.condense.state.live && !window.condense.busy);
+  tga('Wand_AO.tga', gray((x, y) => (ao(x, y) + 9) & 255), true);
+  await page.waitForFunction(() => /^Live: 1 Datei gespeichert/.test(window.condense.state.msg));
+  same('Live-Export schreibt die Änderung unter eigenem Namen', read('T_Wand_ORM.tga'), (x, y) => [(ao(x, y) + 9) & 255, rough(x, y), metal(x, y)]);
+  await page.evaluate(() => { window.condense.goLive(); window.condense.pattern(''); });
+  // Textur-Prüfung: Die Normal Map ist OpenGL. Als DirectX gelesen muss ein Verdacht kommen, ein Klick behebt ihn
+  await page.evaluate(() => { const c = window.condense; c.mat((m) => ({ ...m, okay: [], tex: m.tex.map((t) => (t.kind === 'normal' ? { ...t, dir: 'dx' } : t)) })); });
+  await page.getByRole('button', { name: 'Prüfung' }).click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(work, '3d-pruefung.png') });
+  await page.getByRole('button', { name: 'Als OpenGL lesen' }).click();
+  await page.waitForFunction(() => window.condense.m().tex.find((t) => t.kind === 'normal').dir === 'gl');
+  await page.evaluate(() => window.condense.setState({ side: '' }));
+  console.log('ok  Prüfung findet und behebt die falsche Richtung');
   // Volle Auflösung im 2D-Bild, danach geht die große Textur wieder aus dem Projekt
   const G = 2560, big = Buffer.alloc(18 + G * G * 3); big[2] = 2; big.writeUInt16LE(G, 12); big.writeUInt16LE(G, 14); big[16] = 24; big[17] = 0x20;
   for (let i = 0; i < G * G * 3; i++) big[18 + i] = (Math.floor(i / 3) * 37 + (i % 3) * 80) & 255;

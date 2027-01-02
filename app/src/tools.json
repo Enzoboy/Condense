@@ -2,7 +2,7 @@
   {
     "name": "pakete_lesen",
     "title": "Pakete lesen",
-    "description": "Liest das offene Projekt. Ohne Angaben: Übersicht aller Pakete mit Texturen, Ausgaben, Dateigrößen und Fehlern, dazu das offene Paket, die gewählte Ausgabe und die Exportkarten. Mit paket: alle Einzelheiten dieses Pakets, auch Kanäle, Dateinamen, gemessene Abweichung und Prüfungen.",
+    "description": "Liest das offene Projekt. Ohne Angaben: Übersicht aller Pakete mit Texturen, Ausgaben, Dateigrößen und Fehlern, dazu das offene Paket, die gewählte Ausgabe, die Exportkarten und unter funde, was die Textur-Prüfung entdeckt hat. Mit paket: alle Einzelheiten dieses Pakets, auch Kanäle, Dateinamen, gemessene Abweichung und Prüfungen.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -29,8 +29,8 @@
             "properties": {
               "aktion": {
                 "type": "string",
-                "enum": ["vorlage", "ausgabe", "kanal", "ausgabe_neu", "ausgabe_entfernen", "im_export", "textur", "textur_verschieben", "textur_entfernen"],
-                "description": "vorlage: vorlage, ordnet alle Kanäle neu. Bei gltf, unreal und unity bleiben Format und Größe. ausgabe: ausgabe oder typ wählt die Ausgaben, dazu format, bit, verlustfrei, qualitaet, groesse, richtung, neuer_name. kanal: ausgabe, kanal und genau eins von bedeutung, textur, wert oder leeren, dazu optional quellkanal und umkehren. Nur quellkanal oder umkehren ändert eine belegte Stelle. ausgabe_neu: name, eine leere gepackte Ausgabe, danach mit kanal füllen. ausgabe_entfernen: ausgabe. im_export: an. textur: textur, dazu art und richtung der Quelldatei, die Kanäle bleiben, wie sie sind. textur_verschieben: textur, nach. textur_entfernen: textur, die Datei selbst bleibt."
+                "enum": ["vorlage", "ausgabe", "kanal", "ausgabe_neu", "ausgabe_entfernen", "im_export", "dateiname", "textur", "textur_verschieben", "textur_entfernen"],
+                "description": "vorlage: vorlage, ordnet alle Kanäle neu. Bei gltf, unreal, unity und einzeln bleiben Format und Größe. ausgabe: ausgabe oder typ wählt die Ausgaben, dazu format, bit, verlustfrei, qualitaet, groesse, richtung, neuer_name. kanal: ausgabe, kanal und genau eins von bedeutung, textur, wert oder leeren, dazu optional quellkanal und umkehren. Nur quellkanal oder umkehren ändert eine belegte Stelle. ausgabe_neu: name, eine leere gepackte Ausgabe, danach mit kanal füllen. ausgabe_entfernen: ausgabe. im_export: an. dateiname: muster. textur: textur, dazu art und richtung der Quelldatei. Nach einer neuen art belegt Condense die Kanäle neu, wenn das Paket noch genau seiner Vorlage folgt. textur_verschieben: textur, nach. textur_entfernen: textur, die Datei selbst bleibt."
               },
               "pakete": {
                 "type": "array",
@@ -38,7 +38,7 @@
                 "items": { "type": "string" },
                 "description": "Namen der Pakete, für die der Schritt gilt, oder [\"alle\"]. Bei textur, textur_verschieben und textur_entfernen genau ein Paket."
               },
-              "vorlage": { "type": "string", "description": "gltf: ORM, OpenGL. unreal: ORM, DirectX. unity: Mask Map für HDRP, OpenGL. Oder der Name einer eigenen Vorlage des Nutzers, siehe eigene_vorlagen in pakete_lesen. Sie bringt auch Format und Größe mit." },
+              "vorlage": { "type": "string", "description": "gltf: ORM, OpenGL. unreal: ORM, DirectX. unity: Mask Map für HDRP, OpenGL. einzeln: eine Datei je Karte, zerlegt auch fertige ORM und Mask Maps. Oder der Name einer eigenen Vorlage des Nutzers, siehe eigene_vorlagen in pakete_lesen. Sie bringt auch Format und Größe mit." },
               "ausgabe": { "type": "string", "description": "Name der Ausgabe, zum Beispiel ORM. Pakete ohne diese Ausgabe bleiben, wie sie sind." },
               "typ": { "type": "string", "enum": ["farbe", "normal", "gepackt", "alle"], "description": "Statt ausgabe: alle Ausgaben dieses Typs" },
               "format": { "type": "string", "enum": ["png", "tiff", "tga", "webp", "jpg"], "description": "png, tiff und tga sind immer verlustfrei, jpg nie, webp kann beides. jpg hat keinen Kanal A." },
@@ -56,8 +56,9 @@
               "leeren": { "type": "boolean", "description": "true leert den Kanal" },
               "quellkanal": { "type": "string", "enum": ["R", "G", "B", "A"], "description": "Dieser Kanal der Quelle wird übernommen, zum Beispiel aus einer schon gepackten Textur" },
               "umkehren": { "type": "boolean", "description": "Dreht die Werte um, aus Roughness wird Smoothness" },
+              "muster": { "type": "string", "maxLength": 120, "description": "Dateiname ohne Endung. {paket}, {ausgabe}, {größe} und {richtung} füllt Condense aus, zum Beispiel T_{paket}_{ausgabe}. {ausgabe} muss vorkommen. Leer setzt zurück." },
               "an": { "type": "boolean", "description": "Paket im Export oder nicht" },
-              "art": { "type": "string", "enum": ["color", "normal", "rough", "gloss", "metal", "ao", "height", "other"], "description": "Texturart, wenn Condense sie am Dateinamen falsch erkannt hat" },
+              "art": { "type": "string", "enum": ["color", "normal", "rough", "gloss", "metal", "ao", "height", "orm", "rma", "mra", "mask", "ms", "mr", "other"], "description": "Texturart, wenn Condense sie am Dateinamen falsch erkannt hat. Schon gepackt: orm AO, Roughness, Metallic; rma Roughness, Metallic, AO; mra Metallic, Roughness, AO; mask Unity Mask Map; ms Metallic auf R, Smoothness auf A; mr glTF, Roughness auf G, Metallic auf B." },
               "nach": { "type": "string", "description": "Name des Zielpakets" }
             },
             "required": ["aktion", "pakete"],

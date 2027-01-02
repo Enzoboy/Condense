@@ -14,6 +14,8 @@ export function toFile(s) {
       src: m.src,
       preset: m.preset,
       on: m.on,
+      pat: m.pat || '',
+      okay: m.okay || [],
       tex: m.tex.map((t) => ({ path: t.path, name: t.name, kind: t.kind, dir: t.dir })),
       outs: m.outs.map(({ id, slots, ...o }) => ({
         ...o,
@@ -70,6 +72,7 @@ export const readPresets = (list) =>
     .filter((t) => t && typeof t.name === 'string' && t.name && arr(t.outs).length)
     .map((t) => ({
       name: t.name,
+      pat: str(t.pat, ''),
       outs: t.outs
         .filter((o) => o && typeof o === 'object')
         .map((o) => ({
@@ -124,6 +127,8 @@ export function fromFile(doc, got) {
         src,
         preset,
         on: m.on !== false,
+        pat: str(m.pat, ''),
+        okay: arr(m.okay).filter((x) => typeof x === 'string'),
         tex,
         outs: outs.length ? outs : outputs(tex, preset || 'gltf'),
       };

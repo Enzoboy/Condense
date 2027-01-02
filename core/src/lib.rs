@@ -5,12 +5,14 @@
 //! vergleicht beide. So steht vor dem Export fest, was in der Datei wirklich ankommt.
 
 pub mod encode;
+pub mod inspect;
 pub mod load;
 pub mod measure;
 pub mod pack;
 pub mod write;
 
 pub use encode::{decode, encode};
+pub use inspect::{inspect, Look};
 pub use load::{load, Image, Pixels, Sample};
 pub use measure::{measure, Measure};
 pub use pack::{pack, pack_part, Raster};

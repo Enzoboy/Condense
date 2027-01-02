@@ -640,3 +640,41 @@ a:hover {
   font-size: 12px;
   border-color: transparent;
 }
+.cd .cnt {
+  position: absolute;
+  right: -5px;
+  top: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #e0a845;
+  color: #222;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+.cd .fd {
+  display: grid;
+  gap: 8px;
+  background: #373737;
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 12px;
+  flex: none;
+}
+.cd .fl {
+  display: grid;
+  gap: 2px;
+  max-height: 120px;
+  overflow-y: auto;
+  font-size: 11.5px;
+}
+.cd .fl button {
+  text-align: left;
+  min-height: 20px;
+  text-decoration: underline;
+  text-decoration-color: #656565;
+  text-underline-offset: 2px;
+}

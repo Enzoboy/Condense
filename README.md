@@ -18,6 +18,14 @@ Projekte (`.condense`) sind JSON. Sie merken sich jede Textur relativ zum Projek
 - Vorschaubilder haben höchstens 2048 Pixel. `ui/kacheln.js` holt beim Zoomen den sichtbaren Teil in voller Auflösung (`part` in `app/src/main.rs`).
 - 16 Bit gibt es für PNG und TIFF. Neue Ausgaben bekommen sie von selbst, wenn eine Normal Map oder Höhe mit 16 Bit darin liegt.
 
+## Prüfung, Live-Export, Dateinamen
+
+- `core/src/inspect.rs` misst jede Textur beim Laden. `ui/pruefung.js` macht daraus Funde. Ein Verdacht ist immer als solcher gekennzeichnet.
+- Richtung einer Normal Map: Steigungen nach rechts und nach unten müssen zur selben Höhe gehören. Das passt nur mit dem richtigen Vorzeichen von Grün. Unklare Fälle meldet Condense nicht.
+- Live-Export: `livePulse` in `ui/app.js` vergleicht den Stand jeder Ausgabe mit dem zuletzt geschriebenen. Fremde Dateien ersetzt er nur nach einer Frage. Er ist nach jedem Start aus.
+- Gepackte Quellen (ORM, RMA, MRA, Mask Map, glTF) stehen mit ihrer Belegung unter `LAY` in `ui/model.js`.
+- Der Installer trägt den Rechtsklick im Explorer ein (`app/hooks.nsh`).
+
 ## Claude
 
 Das Chatfenster startet das installierte Claude Code (`app/src/chat.rs`), je Nachricht ein Aufruf. Die Anmeldung macht der Nutzer in Claude Code selbst, Condense sieht keine Zugangsdaten. Claude Code hat dort nur vier Werkzeuge (`app/src/tools.json`). Es ruft sie über `condense --mcp` (`app/src/mcp.rs`), das offene Fenster führt sie aus (`ui/claude.js`). Den Export startet nur der Nutzer.

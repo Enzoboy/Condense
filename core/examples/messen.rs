@@ -1,0 +1,1 @@
+fn main() { for p in std::env::args().skip(1) { let t = std::time::Instant::now(); let im = condense_core::load(p.as_ref()).unwrap(); let a = t.elapsed(); let l = condense_core::inspect(&im); println!("{} {}x{} laden {a:?} {:?}\n   {l:?}", p.rsplit('/').next().unwrap(), im.w, im.h, t.elapsed() - a); } }

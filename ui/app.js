@@ -22,6 +22,15 @@ import {
   ids,
   joinTex,
   isOwn,
+  means,
+  fileName,
+  relink,
+  dims,
+  vram,
+  short,
+  PAT,
+  HOLES,
+  LAY,
   kb,
   light,
   lossy,
@@ -42,6 +51,7 @@ import { fromFile, readPresets, toFile } from './projekt.js';
 import { start } from './runtime.js';
 import { Fresh } from './frisch.js';
 import { Tiles } from './kacheln.js';
+import { accept, findings, repair } from './pruefung.js';
 
 const PLAN = { open: 'liegt bereit, nicht gestartet', run: 'läuft', done: 'fertig', part: 'mit Problemen beendet', drop: 'verworfen' };
 
@@ -80,6 +90,9 @@ class App {
     };
     this.tiles = new Tiles(() => this.paint());
     this.fresh_ = new Fresh();
+    this.wrote = new Map(); // Live-Export: Ausgabe und der Stand, der auf der Festplatte liegt
+    this.mine = new Set(); // Dateien, die Condense seit dem Start geschrieben hat
+    this.tries = new Map();
     this.log = new Log();
     this.turnNo = 0;
     this.v4 = { x: 0.06, y: 0.06, s: 0.25, cut: 0.5 };
@@ -124,6 +137,7 @@ class App {
       bad: false,
       prog: 0,
       busy: false,
+      live: false,
       file: false,
       tick: 0,
       zoom: this.zoomOf(),
@@ -406,7 +420,7 @@ class App {
           whole && i < 3
             ? { tex: tid, ch: i, inv: false, val: 255, used: true }
             : i === c
-              ? { tex: tid, ch: t.kind === 'other' ? c : 0, inv: false, val: 0, used: true }
+              ? { tex: tid, ch: t.kind === 'other' || LAY[t.kind] ? c : 0, inv: false, val: 0, used: true }
               : s,
         ),
         bits: depth(m.tex, o.slots) === 16 ? o.bits : Math.max(o.bits, depth([t], [{ tex: tid }])),
@@ -526,7 +540,8 @@ class App {
     // Texturen der Liste und ihre Kabel
     const s = this.state,
       rank = ['color', 'normal', 'ao', 'rough', 'gloss', 'metal', 'height'],
-      k = (t) => (t.kind === 'other' ? 9 : rank.indexOf(t.kind)),
+      k = (t) => (t.kind === 'other' ? 9 : LAY[t.kind] ? 8 : rank.indexOf(t.kind)),
+      odd = new Map(findings(m).map((x) => [x.tex, x.t])),
       list = m.tex.slice().sort((a, b) => k(a) - k(b)),
       lines = [],
       used = {};
@@ -579,6 +594,7 @@ class App {
           src = s.slot >= 0 && !T && o.slots[s.slot].tex === t.id;
         return {
           px: px(t),
+          odd: odd.has(t.id) ? IC.warn : '',
           cls: 'tx' + ((T && T.id === t.id) || src ? ' on' : '') + (s.hot === 'tex|' + t.id ? ' hot' : ''),
           id: 'tex|' + t.id,
           w: t.id,
@@ -662,7 +678,7 @@ class App {
     if (hit && !isOwn(hit)) return this.say('Der Name „' + name + '“ gehört schon einer festen Vorlage.', true);
     const list = ownPresets()
       .filter((t) => ownId(t.name) !== hit)
-      .concat({ name, outs: asPreset(m) })
+      .concat({ name, outs: asPreset(m), pat: m.pat || '' })
       .sort((a, b) => a.name.localeCompare(b.name, 'de'));
     try {
       await kern.savePresets(list);
@@ -758,6 +774,85 @@ class App {
     if (m.outs.length < 2) return this.say('Eine Ausgabe muss bleiben.', true);
     this.save();
     this.mat((q) => ({ ...q, preset: '', outs: q.outs.filter((x) => x.id !== o.id) }), { msg: o.name + ' entfernt.', bad: false });
+  }
+  // ---------- Prüfung ----------
+  found() {
+    // Funde aller Pakete, gleiche Arten zusammen
+    const s = this.state,
+      G = new Map();
+    s.mats.forEach((m, i) =>
+      findings(m).forEach((x) => {
+        if (!G.has(x.type + x.t)) G.set(x.type + x.t, []);
+        G.get(x.type + x.t).push({ ...x, i, m });
+      }),
+    );
+    return [...G.values()];
+  }
+  settle(list, f, msg) {
+    // `f` ändert ein Paket für einen Fund. Ein Klick ist ein Schritt für Strg + Z
+    this.save();
+    this.setState((s) => ({
+      mats: s.mats.map((m) => list.filter((x) => x.m.id === m.id).reduce((q, x) => f(q, x.key), m)),
+      fin: {},
+      msg,
+      bad: false,
+    }));
+  }
+  review() {
+    const open = (x) => () => {
+      this.openP(x.i);
+      this.setState(x.out ? { out: x.out, tx: null, slot: -1 } : { tx: x.tex, slot: -1 });
+    };
+    const show = (x) => (x.out ? x.m.name + ', ' + x.name : x.name);
+    return this.found().map((l) => ({
+      t: l[0].t,
+      d: l[0].d,
+      c: l[0].sure ? '#e9e9e9' : '#e0a845',
+      icon: l[0].sure ? IC.warn : IC.help,
+      k: l[0].sure ? '' : 'Verdacht',
+      fix: l[0].fix ? l[0].fixT + (l.length > 1 ? ' (' + l.length + ')' : '') : '',
+      fixI: l[0].fixT + '|Behebt ' + (l.length > 1 ? 'alle ' + l.length + ' Funde dieser Art.' : 'diesen Fund.') + '|Strg + Z nimmt es zurück.',
+      go: () => this.settle(l, repair, l[0].fixT + ': ' + (l.length > 1 ? l.length + ' Funde' : show(l[0])) + ' behoben.'),
+      no: () => this.settle(l, accept, 'Ausgeblendet. Strg + Z holt es zurück.'),
+      rows: l.slice(0, 40).map((x) => ({ t: show(x), go: open(x) })),
+      more: l.length > 40 ? 'und ' + (l.length - 40) + ' weitere' : '',
+    }));
+  }
+  // ---------- Live-Export ----------
+  async goLive() {
+    const s = this.state;
+    if (s.live) return this.setState({ live: false, msg: 'Live-Export ist aus.', bad: false });
+    if (this.m().leer) return this.say('Öffne zuerst Texturen.', true);
+    if (!s.dir && !(await this.folder())) return;
+    this.wrote.clear();
+    this.tries.clear();
+    this.pend = '';
+    this.setState({ live: true, msg: 'Live-Export ist an. Jede Änderung geht sofort in den Zielordner.', bad: false });
+  }
+  sig(m, o) {
+    // Alles, was den Inhalt oder den Ort der Datei bestimmt
+    const s = this.state;
+    return this.key(m, o) + JSON.stringify(this.parts(m, o, s.dir).map((p) => p.target));
+  }
+  async livePulse() {
+    const s = this.state;
+    if (!s.live || this.busy || this.loading || this.drag || this.held || s.draft || this.m().leer) return;
+    const jobs = s.mats.filter((m) => m.on).flatMap((m) => m.outs.filter((o) => this.wrote.get(o.id) !== this.sig(m, o)).map((o) => [m, o]));
+    if (!jobs.length) return;
+    // Erst wenn sich eine Runde lang nichts ändert und alles gerechnet ist
+    const now = jobs.map(([m, o]) => o.id + this.sig(m, o)).join();
+    const calm = now === this.pend && jobs.every(([m, o]) => this.current(m, o));
+    this.pend = now;
+    if (!calm) return;
+    await this.write(
+      s.mats.filter((m) => m.on),
+      0,
+      new Set(jobs.map(([, o]) => o.id)),
+    );
+    const left = jobs.some(([m, o]) => this.wrote.get(o.id) !== this.sig(m, o) && !this.tries.has(o.id));
+    // Nichts geschrieben und kein Fehler: abgelehnt, abgebrochen oder gleiche Namen. Sonst käme die Frage immer wieder
+    if (left && s.mats === this.state.mats && s.dir === this.state.dir)
+      this.setState({ live: false, msg: 'Live-Export ist aus. ' + this.state.msg, bad: true });
   }
   // ---------- Claude ----------
   openChat() {
@@ -870,6 +965,7 @@ class App {
         : {
             ...overview(this.state, now, a.ab || 0),
             zielordner_gewaehlt: !!this.state.dir,
+            live_export: this.state.live ? 'an, jede Änderung wird sofort exportiert' : 'aus',
             exportkarten: this.log.items.filter((x) => x.kind === 'plan').map((x) => PLAN[x.state] + (x.note ? ': ' + x.note : '')),
           };
     }
@@ -1366,6 +1462,7 @@ class App {
       this.say(String(e), true);
     }
     setInterval(() => this.watch(), 1500);
+    setInterval(() => this.livePulse().catch((e) => this.say(String(e), true)), 700);
     kern.onSaveAndQuit(async () => {
       if (await this.saveProject()) kern.quit();
     });
@@ -1428,7 +1525,16 @@ class App {
           n = 2;
         while (mats.some((m) => m.name.toLowerCase() === name.toLowerCase())) name = g.name + '_' + n++;
         const p = this.lastPreset || 'gltf';
-        mats.push({ id: 'm' + ids.n++, src, name, tex: g.tex, preset: p, outs: outputs(g.tex, p, name), on: true });
+        mats.push({
+          id: 'm' + ids.n++,
+          src,
+          name,
+          tex: g.tex,
+          preset: p,
+          outs: outputs(g.tex, p, name),
+          pat: isOwn(p) ? PRESET[p][6] : (mats[0] || {}).pat || '',
+          on: true,
+        });
         first = first || mats[mats.length - 1].id;
       } else {
         mats[i] = joinTex(mats[i], g.tex);
@@ -1477,16 +1583,18 @@ class App {
     const two = o.type === 'normal' && o.dir === 'both';
     return (two ? ['gl', 'dx'] : [o.dir]).map((d) => ({
       dir: d,
-      target: { dir, folder: this.state.tree ? m.name : '', name: m.name + '_' + o.name + (two ? '_' + d.toUpperCase() : ''), fmt: o.fmt },
+      target: { dir, folder: this.state.tree ? m.name : '', name: fileName(m, o, d), fmt: o.fmt },
     }));
   }
   get sources() {
     return this.state.mats.flatMap((m) => m.tex.map((t) => t.path));
   }
-  async write(mats, known) {
+  async write(mats, known, live) {
     // Schreibt alle Ausgaben dieser Pakete. `known`: so viele Dateien darf der Export ohne Frage ersetzen. Liefert true, wenn alles geschrieben ist
     const s = this.state,
-      jobs = mats.flatMap((m) => m.outs.map((o) => [m, o])),
+      // `live`: nur diese Ausgaben. Eigene Dateien ersetzt der Live-Export dann ohne Frage
+      jobs = mats.flatMap((m) => m.outs.filter((o) => !live || live.has(o.id)).map((o) => [m, o])),
+      path = (t) => JSON.stringify([t.dir, t.folder, t.name, t.fmt]).toLowerCase(),
       id = (this.busy = {}),
       skip = [],
       fail = [],
@@ -1497,14 +1605,19 @@ class App {
       const dir = s.dir || (await this.folder());
       if (!dir) return this.say('Export abgebrochen.');
       const plan = await kern.check(
-        jobs.flatMap(([m, o]) => this.parts(m, o, dir).map((p) => p.target)),
+        mats.flatMap((m) => m.outs.map((o) => [m, o])).flatMap(([m, o]) => this.parts(m, o, dir).map((p) => p.target)),
         loaded,
       );
       const stop = this.clash(plan);
       if (stop) return this.say(stop, true);
+      if (live && plan.exists) {
+        const other = jobs.flatMap(([m, o]) => this.parts(m, o, dir).map((p) => p.target)).filter((t) => !this.mine.has(path(t)));
+        plan.exists = other.length ? (await kern.check(other, loaded)).exists : 0;
+      }
       if (plan.exists > (known || 0) && !(await kern.askReplace(plan.exists))) return this.say('Export abgebrochen.');
       if (this.busy !== id) return;
       this.setState({ busy: true, prog: 0, fin: {} });
+      const was = new Map(jobs.map(([m, o]) => [o.id, this.sig(m, o)]));
       for (let i = 0; i < jobs.length; i++) {
         const [m, o] = jobs[i],
           name = m.name + '_' + o.name,
@@ -1524,19 +1637,28 @@ class App {
               } else {
                 n++;
                 size += r.size;
+                this.mine.add(path(p.target));
               }
             } catch (e) {
               fail.push(name + ': ' + e);
-              ok = 2;
+              ok = 3;
             }
             if (this.busy !== id) return;
           }
-        this.setState({ fin: { ...this.state.fin, [o.id]: ok } });
+        // Ein gesperrtes Ziel versucht der Live-Export noch ein paar Mal
+        const t = ok === 3 ? (this.tries.get(o.id) || 0) + 1 : 0;
+        if (t && t < 5) this.tries.set(o.id, t);
+        else {
+          this.tries.delete(o.id);
+          this.wrote.set(o.id, was.get(o.id));
+        }
+        this.setState({ fin: { ...this.state.fin, [o.id]: Math.min(ok, 2) } });
       }
       const no = [...new Set(skip)];
       this.setState({
         bad: no.length + fail.length > 0,
         msg:
+          (live ? 'Live: ' : '') +
           (n === 1 ? '1 Datei' : n + ' Dateien') +
           ' gespeichert, ' +
           kb(size) +
@@ -1651,6 +1773,28 @@ class App {
       xk: cols.map((c) => ({ t: c[0], icon: IC['k_' + c[1]] })),
       xg: g,
       xw: 230 + cols.length * 128 + 'px',
+      patV: this.m().pat || PAT,
+      patF: () => this.save(),
+      patC: (e) => this.pattern(e.target.value.replace(/[\\/:*?"<>|]/g, '')),
+      patE: (() => {
+        const m = this.m(),
+          o = m.outs.find((x) => x.type === 'pack') || m.outs[0];
+        return fileName(m, o, o.dir === 'dx' ? 'dx' : 'gl') + '.' + FMT[o.fmt][1];
+      })(),
+      patH: HOLES.filter((h) => !(this.m().pat || PAT).toLowerCase().includes('{' + h + '}')).map((h) => ({
+        t: h[0].toUpperCase() + h.slice(1),
+        info: h[0].toUpperCase() + h.slice(1) + '|Fügt diesen Teil an den Dateinamen an.',
+        go: () => {
+          this.save();
+          this.pattern((this.m().pat || PAT) + '_{' + h + '}');
+        },
+      })),
+      patO: this.m().pat ? 'visibility:visible' : 'visibility:hidden',
+      patR: () => {
+        this.save();
+        this.pattern('');
+      },
+      xv: kb(s.mats.filter((m) => m.on).reduce((a, m) => a + m.outs.reduce((b, o) => b + vram(dims(m, o)), 0), 0)),
       xn: n,
       xb: p ? kb(before) : '',
       xa: kb(after),
@@ -1701,9 +1845,14 @@ class App {
       })),
     };
   }
+  pattern(v) {
+    // Muster für Dateinamen, für alle Pakete oder nur für das offene
+    const pat = v === PAT ? '' : v;
+    this.setState((s) => ({ mats: s.mats.map((m, i) => (i === s.cur || s.all ? { ...m, pat } : m)), fin: {} }));
+  }
   stop() {
     this.busy = null;
-    this.setState({ busy: false, prog: 0, fin: {}, msg: 'Export abgebrochen.', bad: false });
+    this.setState({ busy: false, live: false, prog: 0, fin: {}, msg: 'Export abgebrochen.', bad: false });
   }
   // ---------- Zeichnen ----------
   componentDidMount() {
@@ -2073,8 +2222,9 @@ class App {
           if (g[o.id] && o.type === 'pack')
             for (let c = 0; c < 4; c++) {
               const t = f(o.slots[c].tex);
-              if (t && ks.includes(t.kind) && !(c === 3 && o.fmt === 'jpg'))
-                return { r: g[o.id], c, flip: ks.length > 1 && (t.kind === 'gloss') !== o.slots[c].inv };
+              const k = t && means(t, o.slots[c].ch);
+              if (t && ks.includes(k) && !(c === 3 && o.fmt === 'jpg'))
+                return { r: g[o.id], c, flip: ks.length > 1 && (k === 'gloss') !== !!o.slots[c].inv };
             }
         return null;
       }),
@@ -2464,6 +2614,7 @@ class App {
       pre = preset(m),
       sl = s.slot >= 0 && !T ? o.slots[s.slot] : null,
       whole = o.type !== 'pack' && s.slot < 3,
+      count = s.mats.reduce((n, x) => n + findings(x).length, 0),
       R = this.res(m, o),
       Rn = R && R.k === this.key(m, o) ? R : null;
     m.outs.forEach((x) => this.res(m, x));
@@ -2580,7 +2731,9 @@ class App {
             x.outs.length +
             ' Ausgaben, ' +
             sum +
-            '.' +
+            ', ' +
+            kb(x.outs.reduce((a, y) => a + vram(dims(x, y)), 0)) +
+            ' auf der Grafikkarte.' +
             (sizes(x).mix ? ' Gemischte Größen.' : '') +
             '|Klick öffnet das Paket. Pfeil auf und ab wechselt.',
           go: () => this.openP(i),
@@ -2610,7 +2763,19 @@ class App {
           'rgb',
           pre,
           Object.keys(PRESET)
-            .map((p) => [p, PRESET[p][0], isOwn(p) ? '' : p === 'gltf' ? 'ORM, OpenGL' : p === 'unreal' ? 'ORM, DirectX' : 'Mask Map, OpenGL'])
+            .map((p) => [
+              p,
+              PRESET[p][0],
+              isOwn(p)
+                ? ''
+                : p === 'gltf'
+                  ? 'ORM, OpenGL'
+                  : p === 'unreal'
+                    ? 'ORM, DirectX'
+                    : p === 'unity'
+                      ? 'Mask Map, OpenGL'
+                      : 'eine Datei je Karte',
+            ])
             .concat(pre ? [] : [['', 'Angepasst', '']]),
           (p) => p && this.preset(p),
           'Vorlage|Legt fest, welche Karte in welchem Kanal liegt.|Wähle hier dein Zielprogramm oder deine eigene Vorlage.',
@@ -2644,20 +2809,21 @@ class App {
           tile = (c, w) => {
             const y = x.slots[c],
               t = f(y.tex),
+              mk = t ? (w ? t.kind : means(t, y.ch)) : '',
               hot = s.hot === x.id + '|' + c,
               act = isO && s.slot === c && !T,
               img = t ? this.thumb(t, w ? -1 : y.ch, y.inv) : '',
               bad = t && y.inv && !w,
               lab = t
-                ? KIND[t.kind][0] === 'Glossiness' && y.inv
+                ? mk === 'gloss' && y.inv
                   ? 'Roughness'
-                  : t.kind === 'rough' && y.inv
+                  : mk === 'rough' && y.inv
                     ? 'Smoothness'
-                    : KIND[t.kind][0]
+                    : KIND[mk][0]
                 : y.used
                   ? 'Wert ' + y.val
                   : '',
-              kk = !t ? '' : t.kind === 'gloss' && y.inv ? 'rough' : t.kind === 'rough' && y.inv ? 'gloss' : t.kind;
+              kk = !t ? '' : mk === 'gloss' && y.inv ? 'rough' : mk === 'rough' && y.inv ? 'gloss' : mk;
             return {
               id: x.id + '|' + c,
               ch: w ? 'RGB' : CH[c][0],
@@ -2796,14 +2962,45 @@ class App {
         this.v3 = { y: 0.5, p: 0.25, z: 1.26 };
         this.paint();
       },
-      title: { out: '', tex: 'Textur', hilfe: 'Kurzanleitung' }[side],
+      title: { out: '', tex: 'Textur', hilfe: 'Kurzanleitung', pruef: 'Prüfung' }[side],
       x: !!s.side || !!T,
       close: () => this.setState({ side: '', tx: null }),
       isO: side === 'out',
       notO: side !== 'out',
-      headI: side === 'out' ? IC['k_' + o.type] : side === 'hilfe' ? IC.help : IC.img,
+      headI: side === 'out' ? IC['k_' + o.type] : side === 'hilfe' ? IC.help : side === 'pruef' ? IC.search : IC.img,
       isX: side === 'tex',
       isH: side === 'hilfe',
+      isP: side === 'pruef',
+      finds: side === 'pruef' ? this.review() : [],
+      fine: side === 'pruef' && !count,
+      pruef: () => this.setState({ side: s.side === 'pruef' ? '' : 'pruef', xp: false }),
+      pruefC: cls(s.side === 'pruef'),
+      count: count ? '' + count : '',
+      pruefI:
+        'Prüfung|' +
+        (count ? (count === 1 ? '1 Fund.' : count + ' Funde.') : 'Keine Funde.') +
+        ' Condense sucht Fehler in deinen Texturen.|Klick zeigt alle Funde mit einer Lösung.',
+      oddT: T
+        ? findings(m)
+            .filter((x) => x.tex === T.id)
+            .map((x) => ({
+              t: x.t,
+              info: x.t + '|' + x.d,
+              icon: x.sure ? IC.warn : IC.help,
+              c: '#e0a845',
+              go: () => this.setState({ side: 'pruef' }),
+            }))
+        : [],
+      layT: T && LAY[T.kind] ? LAY[T.kind].map((k, c) => ({ c: CH[c][1], ch: CH[c][0], t: k ? KIND[k][0] : '' })).filter((x) => x.t) : [],
+      live: () => this.goLive(),
+      liveC: cls(s.live, 'rb big'),
+      liveS: s.live ? 'background:#1f5a45;color:#7fe3bd' : '',
+      liveI:
+        'Live-Export|' +
+        (s.live
+          ? 'An: Jede Änderung geht sofort in den Zielordner.'
+          : 'Aus. An: Condense exportiert jede Änderung sofort, auch aus anderen Programmen.') +
+        '|Der erste Export fragt, bevor er fremde Dateien ersetzt.',
       oname: o.name,
       rename: (e) => this.put(o.id, { name: e.target.value.replace(/[\\/:*?"<>|]/g, '') }),
       rsv: () => this.save(),
@@ -2910,14 +3107,19 @@ class App {
           'size',
           'size',
           o.max,
-          [[0, 'Original', '']].concat(
-            [16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64].map((v) => [v, v >= 1024 ? v / 1024 + 'K' : '' + v, v >= 1024 ? nf(v) : '']),
+          [[0, 'Original', kb(vram(dims(m, { ...o, max: 0 })))]].concat(
+            [16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64].map((v) => [
+              v,
+              v >= 1024 ? v / 1024 + 'K' : '' + v,
+              kb(vram(dims(m, { ...o, max: v }))),
+            ]),
           ),
           (v) => this.edit({ max: v }),
-          'Größe|Bestimmt die längste Kante in Pixeln.|Die Ausgabe wird nie größer als die größte Quelle.',
+          'Größe|Bestimmt die längste Kante in Pixeln. Rechts steht der Speicher auf der Grafikkarte.|Die Ausgabe wird nie größer als die größte Quelle.',
         ),
       ],
       px: R && !R.fail ? nf(R.W) + ' × ' + nf(R.H) : '',
+      vr: R && !R.fail ? kb(vram([R.W, R.H])) : '',
       isN: o.type === 'normal',
       bitD:
         o.fmt === 'png' || o.fmt === 'tiff'
@@ -2975,7 +3177,7 @@ class App {
               Object.keys(KIND).map((k) => [k, KIND[k][0], '', 'k_' + k]),
               (v) => {
                 this.save();
-                this.mat((q) => ({ ...q, tex: q.tex.map((t) => (t.id === s.tx ? { ...t, kind: v } : t)) }));
+                this.mat((q) => relink({ ...q, tex: q.tex.map((t) => (t.id === s.tx ? { ...t, kind: v } : t)) }, q));
               },
               'Typ|Am Dateinamen erkannt. Hier kannst du ihn ändern.',
             ),
@@ -3014,6 +3216,7 @@ class App {
       msg: s.msg,
       mc: s.bad ? '#f0737c' : '#e9e9e9',
       legend: Object.keys(KIND)
+        .filter((k) => k === 'orm' || !LAY[k])
         .map((k) => ({ icon: IC['k_' + k], c: KIND[k][1], t: KIND[k][0] }))
         .concat(
           [

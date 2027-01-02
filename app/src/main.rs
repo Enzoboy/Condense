@@ -7,7 +7,7 @@ mod mcp;
 mod project;
 
 use cache::Cache;
-use condense_core::{decode, encode, measure, pack, pack_part, write, Image, Measure, Raster, Spec};
+use condense_core::{decode, encode, inspect, measure, pack, pack_part, write, Image, Look, Measure, Raster, Spec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +96,8 @@ struct Opened {
     stamp: String,
     pw: usize,
     ph: usize,
+    /// Zahlen für die Textur-Prüfung
+    look: Look,
 }
 
 #[tauri::command]
@@ -117,6 +119,7 @@ async fn open(path: PathBuf, cache: State<'_, Shared>) -> Result<Response, Strin
             stamp: cache::text(&st),
             pw,
             ph,
+            look: inspect(&im),
         };
         Ok(frame(&head, &[&px]))
     })

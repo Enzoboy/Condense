@@ -22,7 +22,11 @@ import {
   rgb,
   withPreset,
   withoutTex,
+  relink,
+  PAT,
+  fileName,
 } from './model.js';
+import { findings } from './pruefung.js';
 
 const TYPE = { color: 'farbe', normal: 'normal', pack: 'gepackt' };
 const DIR = { gl: 'opengl', dx: 'directx', both: 'beide' };
@@ -74,6 +78,7 @@ export function overview(s, result, from = 0) {
       name: x.name,
       im_export: x.on,
       vorlage: preset(x) ? PRESET[preset(x)][0] : 'keine',
+      ...(findings(x).length ? { funde: findings(x).map((f) => f.name + ': ' + f.t) } : {}),
       texturen: x.tex.map(tex).join(', '),
       ausgaben: x.outs.map((o) => {
         const R = result(x, o),
@@ -98,6 +103,8 @@ export function details(s, name, result) {
     name: m.name,
     im_export: m.on,
     vorlage: preset(m) ? PRESET[preset(m)][0] : 'keine',
+    dateinamen: m.pat || PAT,
+    funde: findings(m).map((f) => f.name + ': ' + f.t + (f.sure ? '' : ' (Verdacht)') + '. ' + f.d),
     texturen: m.tex.map((t) => ({
       textur: t.name,
       art: t.kind,
@@ -113,6 +120,7 @@ export function details(s, name, result) {
         whole = o.type !== 'pack';
       return {
         ausgabe: o.name,
+        datei: fileName(m, o, o.dir === 'dx' ? 'dx' : 'gl') + '.' + FMT[o.fmt][1],
         typ: TYPE[o.type],
         format: o.fmt,
         verlustfrei: !lossy(o),
@@ -228,6 +236,7 @@ const NEEDS = {
   kanal: ['ausgabe', 'kanal'],
   ausgabe_neu: ['name'],
   ausgabe_entfernen: ['ausgabe'],
+  dateiname: ['muster'],
   im_export: ['an'],
   textur: ['textur'],
   textur_verschieben: ['textur', 'nach'],
@@ -264,6 +273,7 @@ function describe(a) {
     );
   if (a.aktion === 'ausgabe_neu') return 'Neue Ausgabe ' + a.name;
   if (a.aktion === 'ausgabe_entfernen') return w + ' entfernt';
+  if (a.aktion === 'dateiname') return 'Dateinamen: ' + (a.muster || PAT);
   if (a.aktion === 'im_export') return a.an ? 'Im Export' : 'Nicht im Export';
   if (a.aktion === 'textur')
     return a.textur + ': ' + [a.art && KIND[a.art][0], a.richtung && (a.richtung === 'directx' ? 'DirectX' : 'OpenGL')].filter(Boolean).join(', ');
@@ -416,6 +426,11 @@ function step(mats, a, notes) {
           return { ...m, preset: '', outs: l };
         }),
       );
+    case 'dateiname': {
+      const pat = a.muster ? clean(a.muster) : '';
+      if (pat && !/\{\s*ausgabe\s*\}/i.test(pat)) fail('Das Muster braucht {ausgabe}, sonst heißen mehrere Dateien gleich.');
+      return each((m) => ({ ...m, pat: pat === PAT ? '' : pat }));
+    }
     case 'im_export':
       return each((m) => (m.on === !!a.an ? m : { ...m, on: !!a.an }));
   }
@@ -429,7 +444,10 @@ function step(mats, a, notes) {
     if (a.richtung != null && kind !== 'normal') fail('„richtung“ gilt nur für Normal Maps.');
     if (a.richtung === 'beide') fail('Eine Quelldatei ist opengl oder directx.');
     const dir = a.richtung == null ? t.dir : back(DIR, a.richtung) || fail('„richtung“ ist opengl oder directx.');
-    return each((q) => ({ ...q, tex: q.tex.map((x) => (x === t ? { ...x, kind, dir } : x)) }));
+    return each((q) => {
+      const n = { ...q, tex: q.tex.map((x) => (x === t ? { ...x, kind, dir } : x)) };
+      return kind === t.kind ? n : relink(n, q);
+    });
   }
   if (a.aktion === 'textur_verschieben') {
     const to = pick({ mats, cur: 0 }, a.nach);
